@@ -84,3 +84,8 @@ input[type="range"] {
 .thin-scroll { touch-action: pan-y; overscroll-behavior: contain; }
 .thin-scroll input[type="range"] { touch-action: none; }
 .mobile-action-button { touch-action: none; -webkit-tap-highlight-color: transparent; }
+
+.mobile-actions { display: none; right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom)); }
+@media (pointer: coarse), (max-width: 767px) {
+  .mobile-actions { display: flex; }
+}
