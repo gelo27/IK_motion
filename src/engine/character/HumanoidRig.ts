@@ -17,6 +17,10 @@ const _palmY = new THREE.Vector3();
 const _palmZ = new THREE.Vector3();
 const _palmX = new THREE.Vector3();
 const _palmBasis = new THREE.Matrix4();
+const _fallBasis = new THREE.Matrix4();
+const _fallY = new THREE.Vector3();
+const _fallX = new THREE.Vector3();
+const _fallZ = new THREE.Vector3();
 const _renderAnchors = Array.from({length: 4}, () => new THREE.Vector3());
 
 function createRadialShadowTexture(): THREE.CanvasTexture {
@@ -462,6 +466,28 @@ export class HumanoidRig {
       this.headGroup.rotateX(bend * 0.65);
     }
 
+    if (ragdoll.ragdollMode) {
+      // Render the fallen torso in the same body frame used by physics.
+      _fallY.subVectors(chest, pelvis).normalize();
+      if (_fallY.lengthSq() > 0.5) {
+        _fallX.copy(a.right).addScaledVector(_fallY, -a.right.dot(_fallY)).normalize();
+        if (_fallX.lengthSq() > 0.5) {
+          _fallZ.crossVectors(_fallX, _fallY).normalize();
+          _fallBasis.makeBasis(_fallX, _fallY, _fallZ);
+          this.pelvisMesh.quaternion.setFromRotationMatrix(_fallBasis);
+          this.spineMesh.quaternion.copy(this.pelvisMesh.quaternion);
+          // Head follows the actual neck axis instead of retaining standing gaze.
+          _fallY.subVectors(head, chest).normalize();
+          _fallX.copy(a.right).addScaledVector(_fallY, -a.right.dot(_fallY)).normalize();
+          if (_fallY.lengthSq() > 0.5 && _fallX.lengthSq() > 0.5) {
+            _fallZ.crossVectors(_fallX, _fallY).normalize();
+            _fallBasis.makeBasis(_fallX, _fallY, _fallZ);
+            this.headGroup.quaternion.setFromRotationMatrix(_fallBasis);
+          }
+        }
+      }
+    }
+
     // Legs (notice orientBetween aligns local +Y from pA to pB, so knee->hip keeps top collar at hip)
     this.orientBetween(this.lThigh, lKnee, lHip);
     this.orientBetween(this.lShin, lFoot, lKnee);
@@ -494,6 +520,14 @@ export class HumanoidRig {
     // Keep the heel/toe contact fixed while the boot rolls around it.
     this.orientFoot(this.lFootGroup, lFoot, gait.left, ragdoll.facingYaw, ragdoll.grounded && !ragdoll.ragdollMode && !gait.mantle.active);
     this.orientFoot(this.rFootGroup, rFoot, gait.right, ragdoll.facingYaw, ragdoll.grounded && !ragdoll.ragdollMode && !gait.mantle.active);
+
+    if (ragdoll.ragdollMode) {
+      // Boots follow the shin in passive ragdoll, not the last gait pose.
+      _fallY.subVectors(lKnee, lFoot).normalize();
+      this.lFootGroup.quaternion.setFromUnitVectors(_up, _fallY);
+      _fallY.subVectors(rKnee, rFoot).normalize();
+      this.rFootGroup.quaternion.setFromUnitVectors(_up, _fallY);
+    }
 
     // Ground Contact Shadow Disc
     const heightAboveFloor = Math.max(0, pelvis.y - ragdoll.groundY - 0.85);
