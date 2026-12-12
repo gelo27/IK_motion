@@ -416,7 +416,7 @@ export class SimulationEngine {
         this.accumulator -= fixedDt;
       }
 
-      this.rig.sync(this.ragdoll, this.gait, this.params.showIkDebug, this.accumulator / fixedDt);
+      this.rig.sync(this.ragdoll, this.gait, this.params.showIkDebug, this.accumulator / fixedDt, this.params, frameDt);
       this.updateCamera(frameDt);
       this.updateShadowFrustum();
 
@@ -859,6 +859,12 @@ export class SimulationEngine {
         desiredVz += pushNz * pushSpeed;
       }
 
+      if (this.params.advancedBodyIK) {
+        this.ragdoll.applyBodyIK(dt, gaitOut, this.gait.left.targetPos, this.gait.right.targetPos,
+          this.gait.left.locked && !this.gait.left.isSwing && this.gait.left.isSupported,
+          this.gait.right.locked && !this.gait.right.isSwing && this.gait.right.isSupported,
+          this.params.animationLod && this.params.quality === 'mobile' ? 2 : 4);
+      }
       this.ragdoll.applyActiveLocomotionForces(
         dt,
         this.params.gravity,
