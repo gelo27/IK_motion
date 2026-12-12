@@ -29,6 +29,7 @@ const TELEPORT_LIST: Array<{ id: TeleportId; label: string }> = [
   { id: 'bumps', label: 'Поріжки' },
   { id: 'parkour', label: 'Паркур' },
   { id: 'beam', label: 'Місток' },
+  { id: 'ceiling', label: 'Низька стеля' },
   { id: 'center', label: 'Центр' },
 ];
 
