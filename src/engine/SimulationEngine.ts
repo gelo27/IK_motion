@@ -411,11 +411,12 @@ export class SimulationEngine {
       const fixedDt = 1 / 120;
       this.accumulator = Math.min(this.accumulator + frameDt, fixedDt * 6);
       while (this.accumulator >= fixedDt) {
+        this.ragdoll.captureRenderPose();
         this.stepPhysics(fixedDt, now);
         this.accumulator -= fixedDt;
       }
 
-      this.rig.sync(this.ragdoll, this.gait, this.params.showIkDebug);
+      this.rig.sync(this.ragdoll, this.gait, this.params.showIkDebug, this.accumulator / fixedDt);
       this.updateCamera(frameDt);
       this.updateShadowFrustum();
 
