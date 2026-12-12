@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { applySpringForce, dampValue } from '../math/spring';
 import { FullBodyIK, type BodyIKChain } from '../math/FullBodyIK';
-import { KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
+import { solveTwoBoneIK, KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
 import type { CollisionWorld } from '../world/CollisionWorld';
 import { DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
 import type { GaitFrameOutput } from './GaitController';
@@ -141,6 +141,135 @@ export class RagdollPhysics {
   public landingDuration = 0;
   public landingImpactVel = 0;
   public hitStun = 0;
+  public muscleTone = 1;
+  private shockTime = 0;
+  private protectiveTime = 0;
+  private readonly reactionTarget = new THREE.Vector3();
+  private readonly reactionAxis = new THREE.Vector3();
+  private readonly reactionUp = new THREE.Vector3();
+  private readonly reactionVelocity = new THREE.Vector3();
+  private readonly reactionMid = new THREE.Vector3();
+  private readonly reactionEnd = new THREE.Vector3();
+  private readonly recoveryOrigin = new THREE.Vector3();
+  private readonly recoveryHit = { dist: 0, point: new THREE.Vector3(), normal: new THREE.Vector3(), collider: null as never };
+  private recoveryFloor = 0;
+  public recoveryPhase = 0;
+  private recoveryFacing = 0;
+  private recoveryProne = false;
+
+  public registerImpact(speed: number, headHit = false): void {
+    if (!Number.isFinite(speed) || speed < 2) return;
+    const severity = THREE.MathUtils.clamp((speed - 2) / 9 + (headHit ? 0.18 : 0), 0, 1);
+    this.muscleTone = Math.min(this.muscleTone, 1 - severity * 0.92);
+    this.shockTime = Math.max(this.shockTime, 0.10 + severity * 0.75);
+    this.protectiveTime = Math.max(this.protectiveTime, 0.18 + severity * 0.32);
+    if (severity > 0.8 && this.recoveryPhase > 0) this.recoveryPhase = 0;
+  }
+
+  public beginRecovery(world: CollisionWorld): boolean {
+    if (!this.ragdollMode || this.recoveryPhase > 0) return false;
+    if (this.pelvis.vel.lengthSq() > 2.25 || this.shockTime > 0) return false;
+    this.reactionTarget.copy(this.pelvis.pos).addScaledVector(_upAxis, 0.25);
+    const hit = world.raycast(this.reactionTarget, this.reactionAxis.set(0,-1,0), 1.2, this.recoveryHit);
+    if (!hit || hit.normal.y < 0.65 || this.pelvis.pos.y - hit.point.y > 0.65) return false;
+    this.recoveryFloor = hit.point.y;
+    this.recoveryOrigin.copy(this.pelvis.pos);
+    this.recoveryOrigin.y = this.recoveryFloor;
+    const a = this.updateAnchors(0,0,0);
+    this.recoveryProne = a.fwd.y < 0;
+    this.reactionAxis.copy(this.chest.pos).sub(this.pelvis.pos);
+    this.reactionAxis.y = 0;
+    this.recoveryFacing = this.reactionAxis.lengthSq() > 0.04
+      ? Math.atan2(this.reactionAxis.x, this.reactionAxis.z) + (this.recoveryProne ? 0 : Math.PI)
+      : this.facingYaw;
+    this.recoveryPhase = 0.001;
+    this.autoRecoverEligible = true;
+    return true;
+  }
+
+  private applyFallResponse(dt: number, world: CollisionWorld): void {
+    this.shockTime = Math.max(0, this.shockTime - dt);
+    this.protectiveTime = Math.max(0, this.protectiveTime - dt);
+    if (this.shockTime === 0) this.muscleTone = dampValue(this.muscleTone, 1, 2.6, dt);
+    if (this.recoveryPhase > 0) {
+      this.applyRecovery(dt, world);
+      return;
+    }
+    const fallSpeed = Math.max(0, -this.head.vel.y, -this.pelvis.vel.y);
+    const airborneDanger = fallSpeed > 3.6 && (!this.grounded || this.ragdollMode);
+    if (!airborneDanger && !(this.ragdollMode && this.protectiveTime > 0)) return;
+    const a = this.updateAnchors(0,0,0);
+    const weight = Math.max(0.15, this.muscleTone) * THREE.MathUtils.clamp(fallSpeed / 5 + this.protectiveTime, 0, 1);
+    this.reactionUp.subVectors(this.head.pos, this.chest.pos).normalize();
+    this.reactionVelocity.copy(this.head.vel);
+    // Aim hands to either side of the helmet, not through the head.
+    for (let side = -1; side <= 1; side += 2) {
+      const hand = side < 0 ? this.lHand : this.rHand;
+      const elbow = side < 0 ? this.lElbow : this.rElbow;
+      this.reactionTarget.copy(this.head.pos).addScaledVector(a.right, side * (this.head.r + hand.r + 0.035))
+        .addScaledVector(a.fwd, 0.08).addScaledVector(this.reactionUp, -0.035);
+      this.reactionAxis.copy(a.right).multiplyScalar(side).addScaledVector(a.fwd, -0.35);
+      solveTwoBoneIK(side < 0 ? a.lShoulder : a.rShoulder, this.reactionTarget, this.reactionAxis,
+        this.anthropometry.upperArmLen, this.anthropometry.forearmLen, this.reactionMid, this.reactionEnd, 0.992, ELBOW_LIMITS);
+      applySpringForce(hand.pos, hand.vel, this.reactionEnd, this.reactionVelocity, 150 * weight, 14 * weight, dt);
+      applySpringForce(elbow.pos, elbow.vel, this.reactionMid, this.reactionVelocity, 100 * weight, 10 * weight, dt);
+    }
+    // A brief momentum-driven tuck produces a roll rather than forcing a scripted spin.
+    if (this.ragdollMode && this.protectiveTime > 0 && this.pelvis.vel.lengthSq() > 4) {
+      this.reactionAxis.copy(this.pelvis.vel); this.reactionAxis.y = 0;
+      const speed = this.reactionAxis.length();
+      if (speed > 1.4) {
+        this.reactionAxis.divideScalar(speed);
+        const impulse = Math.min(5, speed * 1.6) * weight * dt;
+        this.chest.vel.addScaledVector(this.reactionAxis, impulse);
+        this.pelvis.vel.addScaledVector(this.reactionAxis, -impulse * this.chest.mass / this.pelvis.mass);
+        for (const knee of [this.lKnee, this.rKnee]) {
+          this.reactionTarget.copy(this.pelvis.pos).sub(knee.pos);
+          knee.vel.addScaledVector(this.reactionTarget, weight * 5 * dt);
+        }
+      }
+    }
+  }
+
+  private applyRecovery(dt: number, world: CollisionWorld): void {
+    const p = this.anthropometry;
+    const forward = this.reactionAxis.set(Math.sin(this.recoveryFacing), 0, Math.cos(this.recoveryFacing));
+    const right = this.reactionUp.set(forward.z,0,-forward.x);
+    // Do not rise into an overhead collider.
+    this.reactionTarget.copy(this.recoveryOrigin).addScaledVector(_upAxis, 0.35);
+    const ceiling = world.raycast(this.reactionTarget, _upAxis, p.standingPelvisHeight + p.spineLen + p.neckLen, this.recoveryHit);
+    if (ceiling && ceiling.normal.y < -0.4) { this.recoveryPhase = 0; return; }
+    this.recoveryPhase = Math.min(1.8, this.recoveryPhase + dt * Math.max(0.45, this.muscleTone));
+    const t = this.recoveryPhase;
+    const rise = THREE.MathUtils.smoothstep(t, 0.50, 1.65);
+    const gather = THREE.MathUtils.smoothstep(t, 0, 0.55);
+    const height = THREE.MathUtils.lerp(0.32, p.standingPelvisHeight, rise);
+    this.reactionVelocity.set(0,0,0);
+    const drive = (node: PhysicsNode, x: number, y: number, z: number, gain: number) => {
+      this.reactionTarget.copy(this.recoveryOrigin).addScaledVector(right,x).addScaledVector(forward,z);
+      this.reactionTarget.y += y;
+      applySpringForce(node.pos,node.vel,this.reactionTarget,this.reactionVelocity,gain,18,dt);
+    };
+    drive(this.pelvis,0,height,0,110);
+    drive(this.chest,0,height + p.spineLen * (0.45 + 0.55 * rise), (this.recoveryProne ? 1 : -1) * 0.18 * (1-rise),100);
+    drive(this.head,0,height + (p.spineLen+p.neckLen)*(0.55+0.45*rise),0.18*(1-rise),80);
+    for (let side=-1;side<=1;side+=2) {
+      const foot=side<0?this.lFoot:this.rFoot;
+      const knee=side<0?this.lKnee:this.rKnee;
+      const hand=side<0?this.lHand:this.rHand;
+      drive(foot,side*p.hipHalfWidth,p.footSoleOffset,-0.12*(1-rise),85*gather);
+      drive(knee,side*p.hipHalfWidth,THREE.MathUtils.lerp(0.20,p.footSoleOffset+p.shinLen,rise),0.23*(1-rise),70*gather);
+      drive(hand,side*p.shoulderHalfWidth*1.25,THREE.MathUtils.lerp(hand.r,height+p.spineLen-p.upperArmLen-p.forearmLen,rise),0.30*(1-rise),80*gather);
+    }
+    if (t >= 1.8 && this.pelvis.pos.y > this.recoveryFloor + p.standingPelvisHeight * 0.75) {
+      this.facingYaw = this.recoveryFacing;
+      this.ragdollMode = false;
+      this.getUpBlend = 0.65;
+      this.recoveryPhase = 0;
+      this.autoRecoverEligible = false;
+      this.autoRecoverTimer = 0;
+    }
+  }
   public getUpBlend = 1.0;
   public autoRecoverEligible = false;
   public autoRecoverTimer = 0;
@@ -224,6 +353,10 @@ export class RagdollPhysics {
     this.ragdollMode = false;
     this.getUpBlend = 1.0;
     this.hitStun = 0;
+    this.muscleTone = 1;
+    this.shockTime = 0;
+    this.protectiveTime = 0;
+    this.recoveryPhase = 0;
     this.landingSquash = 0;
     this.landingBalanceTimer = 0;
     this.landingSide = 0;
@@ -324,7 +457,7 @@ export class RagdollPhysics {
     leftPlanted = false,
     rightPlanted = false
   ): void {
-    const stiff = stiffness * (0.32 + 0.68 * this.getUpBlend);
+    const stiff = stiffness * (0.32 + 0.68 * this.getUpBlend) * (0.20 + 0.80 * this.muscleTone);
 
     // Gravity compensation when grounded so PD springs track target heights accurately
     if (this.grounded) {
@@ -441,6 +574,7 @@ export class RagdollPhysics {
     lSwinging = false,
     rSwinging = false
   ): void {
+    this.applyFallResponse(dt, world);
     // Apply gravity and subtle aerodynamic damping, then integrate positions
     const airDamp = Math.max(0, 1 - 0.35 * dt);
     for (let i = 0; i < this.allNodes.length; i++) {
