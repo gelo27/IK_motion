@@ -1077,6 +1077,14 @@ export class GaitController {
       )
       .addScaledVector(right, turnBank * 0.55);
 
+    // Bend the physical neck forward with the torso; keep its bone length.
+    if (this.crouchDepth > 0.005) {
+      const bend = THREE.MathUtils.clamp(this.crouchDepth / 0.60, 0, 1);
+      const angle = bend * 0.95;
+      this.output.headOffset.set(0, Math.cos(angle) * this.anthropometry.neckLen, 0)
+        .addScaledVector(fwd, Math.sin(angle) * this.anthropometry.neckLen);
+    }
+
     // Arm counter-swing + uphill drive + landing counterbalance / edge-teeter flare
     const armPhase = Math.sin(this.cycle * Math.PI * 2);
     const climbArmBoost = terrain.isStairAscent || this.smoothSlopeGrade > 0.10 ? 1.28 : 1.0;
@@ -1903,10 +1911,10 @@ export class GaitController {
     }
 
     // 4. Compute 2-Bone Analytical Knee IK (elevate pole on stairs/uphill climbs for high natural knee lift)
-    const uphillPoleLift = terrain.isStairAscent ? 0.34 : this.smoothSlopeGrade > 0.10 ? 0.18 : 0.0;
+    const uphillPoleLift = terrain.isStairAscent ? 0.18 : this.smoothSlopeGrade > 0.10 ? 0.08 : 0.0;
     _poleHint
       .copy(fwd)
-      .addScaledVector(right, foot.side * 0.16)
+      .addScaledVector(right, foot.side * 0.025)
       .addScaledVector(_upVec, uphillPoleLift)
       .normalize();
     solveTwoBoneIK(
