@@ -9,8 +9,10 @@ const _lookTarget = new THREE.Vector3();
 const _footEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _footPos = new THREE.Vector3();
 const _handDir = new THREE.Vector3();
-const _palmQuat = new THREE.Quaternion();
-const _localPalmAxis = new THREE.Vector3(0, 1, 0);
+const _palmY = new THREE.Vector3();
+const _palmZ = new THREE.Vector3();
+const _palmX = new THREE.Vector3();
+const _palmBasis = new THREE.Matrix4();
 
 function createRadialShadowTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -456,8 +458,22 @@ export class HumanoidRig {
     handGroup.position.copy(handPos);
     if (contactNormal && contactNormal.lengthSq() > 0.1) {
       // Align palm's local +Y normal directly with surface normal (pressing palm flat onto wall or ledge)
-      _palmQuat.setFromUnitVectors(_localPalmAxis, contactNormal);
-      handGroup.quaternion.copy(_palmQuat);
+      _palmY.copy(contactNormal).normalize();
+      // Preserve finger direction in the contact plane instead of choosing arbitrary twist.
+      _palmZ.subVectors(handPos, elbowPos);
+      _palmZ.addScaledVector(_palmY, -_palmZ.dot(_palmY));
+      if (_palmZ.lengthSq() < 1e-8) {
+        _palmZ.copy(bodyFwd).addScaledVector(_palmY, -bodyFwd.dot(_palmY));
+      }
+      if (_palmZ.lengthSq() < 1e-8) {
+        _palmZ.set(Math.abs(_palmY.x) < 0.9 ? 1 : 0, Math.abs(_palmY.x) < 0.9 ? 0 : 1, 0);
+        _palmZ.addScaledVector(_palmY, -_palmZ.dot(_palmY));
+      }
+      _palmZ.normalize();
+      _palmX.crossVectors(_palmY, _palmZ).normalize();
+      _palmZ.crossVectors(_palmX, _palmY);
+      _palmBasis.makeBasis(_palmX, _palmY, _palmZ);
+      handGroup.quaternion.setFromRotationMatrix(_palmBasis);
     } else {
       _handDir.copy(handPos).sub(elbowPos);
       if (_handDir.lengthSq() > 1e-5) {
