@@ -873,7 +873,9 @@ export class SimulationEngine {
         this.gait.right.targetPos,
         this.gait.right.footVel,
         this.gait.right.kneeTarget,
-        this.gait.right.kneeVel
+        this.gait.right.kneeVel,
+        this.gait.left.locked && !this.gait.left.isSwing && this.gait.left.isSupported && this.gait.left.supportGroundY > -9,
+        this.gait.right.locked && !this.gait.right.isSwing && this.gait.right.isSupported && this.gait.right.supportGroundY > -9
       );
     }
 
