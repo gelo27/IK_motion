@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { applySpringForce, dampValue } from '../math/spring';
+import { FullBodyIK, type BodyIKChain } from '../math/FullBodyIK';
 import { KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
 import type { CollisionWorld } from '../world/CollisionWorld';
 import { DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
@@ -86,6 +87,41 @@ export class RagdollPhysics {
     this.rElbow,
     this.rHand,
   ];
+
+  private readonly bodyIK = new FullBodyIK();
+  private readonly bodyIKOffset = new THREE.Vector3();
+  private readonly bodyIKChains: BodyIKChain[] = Array.from({length: 4}, (_, i) => ({
+    root: new THREE.Vector3(), mid: new THREE.Vector3(), end: new THREE.Vector3(),
+    target: new THREE.Vector3(), pole: new THREE.Vector3(),
+    proximalLength: i < 2 ? DEFAULT_ANTHROPOMETRY.thighLen : DEFAULT_ANTHROPOMETRY.upperArmLen,
+    distalLength: i < 2 ? DEFAULT_ANTHROPOMETRY.shinLen : DEFAULT_ANTHROPOMETRY.forearmLen,
+    limits: i < 2 ? KNEE_LIMITS : ELBOW_LIMITS, weight: 0, priority: i < 2 ? 3 : 1,
+  }));
+
+  public applyBodyIK(dt: number, gait: GaitFrameOutput, leftTarget: THREE.Vector3, rightTarget: THREE.Vector3,
+    leftSupport: boolean, rightSupport: boolean, iterations = 4): void {
+    // Do not alter the proven locomotion cycle. Assist only supported hand interactions.
+    if (this.ragdollMode || !this.grounded || gait.mantleActive || this.getUpBlend < 0.9 ||
+        this.hitStun > 0 || this.landingTier > 0 || (!gait.lHandContactActive && !gait.rHandContactActive)) return;
+    const anchors = this.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+    const chains = this.bodyIKChains;
+    for (let i = 0; i < 4; i++) {
+      const c = chains[i];
+      const left = i % 2 === 0;
+      const leg = i < 2;
+      c.root.copy(leg ? (left ? anchors.lHip : anchors.rHip) : (left ? anchors.lShoulder : anchors.rShoulder));
+      c.mid.copy(leg ? (left ? this.lKnee.pos : this.rKnee.pos) : (left ? this.lElbow.pos : this.rElbow.pos));
+      c.end.copy(leg ? (left ? this.lFoot.pos : this.rFoot.pos) : (left ? this.lHand.pos : this.rHand.pos));
+      c.target.copy(leg ? (left ? leftTarget : rightTarget) : (left ? gait.lHandTarget : gait.rHandTarget));
+      c.pole.copy(anchors.fwd).multiplyScalar(leg ? 1 : -1).addScaledVector(anchors.right, left ? -0.25 : 0.25).normalize();
+      c.weight = leg ? (left ? Number(leftSupport) : Number(rightSupport)) : (left ? Number(gait.lHandContactActive) : Number(gait.rHandContactActive));
+    }
+    this.bodyIK.solve(chains, this.bodyIKOffset, iterations, 0.045);
+    // Bounded force assistance rather than teleporting physical nodes or moving planted feet.
+    this.bodyIKOffset.y = 0;
+    this.pelvis.vel.addScaledVector(this.bodyIKOffset, 24 * dt);
+    this.chest.vel.addScaledVector(this.bodyIKOffset, 32 * dt);
+  }
 
   public facingYaw = 0;
   public ragdollMode = false;
