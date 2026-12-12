@@ -317,6 +317,8 @@ export class GaitController {
     targetYaw: 0,
   };
 
+  private supportLean = 0;
+  private recoveryHold = 0;
   private smoothSlopeGrade = 0;
   private smoothFloorY = 0;
   private prevTargetPelvisY = DEFAULT_ANTHROPOMETRY.standingPelvisHeight;
@@ -364,6 +366,8 @@ export class GaitController {
   public resetAt(lFootPos: THREE.Vector3, rFootPos: THREE.Vector3, lKneePos: THREE.Vector3, rKneePos: THREE.Vector3): void {
     this.cycle = 0;
     this.strideWeight = 0;
+    this.supportLean = 0;
+    this.recoveryHold = 0;
     this.runBlend = 0;
     this.pelvisTwist = 0;
     this.shoulderTwist = 0;
@@ -643,12 +647,23 @@ export class GaitController {
     const comErrX = pelvisPos.x + pelvisVel.x * 0.16 - footMidX;
     const comErrZ = pelvisPos.z + pelvisVel.z * 0.16 - footMidZ;
     const comErrDist = Math.hypot(comErrX, comErrZ);
+    // Optional capture-point recovery uses the existing proven step cycle.
+    const captureTime = Math.sqrt(Math.max(0.15, pelvisPos.y - terrain.centerY) / Math.max(1, params.gravity));
+    const captureX = pelvisPos.x + pelvisVel.x * captureTime - footMidX;
+    const captureZ = pelvisPos.z + pelvisVel.z * captureTime - footMidZ;
+    if (!params.recoverySteps || !grounded || ragdollMode || moveMag > 0.08 || landingTier > 0) {
+      this.recoveryHold = 0;
+    } else if (Math.hypot(captureX, captureZ) > 0.23) {
+      this.recoveryHold = 0.24;
+    } else {
+      this.recoveryHold = Math.max(0, this.recoveryHold - dt);
+    }
     const isStumbling =
-      grounded && (hitStun > 0.05 || stumbleTimer > 0.05 || (moveMag <= 0.08 && comErrDist > 0.14));
+      grounded && (hitStun > 0.05 || stumbleTimer > 0.05 || this.recoveryHold > 0 || (moveMag <= 0.08 && comErrDist > 0.14));
 
     if (isStumbling && moveMag <= 0.08) {
-      const stepX = pelvisVel.x * 0.65 + comErrX * 1.6;
-      const stepZ = pelvisVel.z * 0.65 + comErrZ * 1.6;
+      const stepX = this.recoveryHold > 0 ? captureX : pelvisVel.x * 0.65 + comErrX * 1.6;
+      const stepZ = this.recoveryHold > 0 ? captureZ : pelvisVel.z * 0.65 + comErrZ * 1.6;
       const stepLen = Math.hypot(stepX, stepZ);
       if (stepLen > 0.05) {
         _moveNorm.set(stepX / stepLen, 0, stepZ / stepLen);
@@ -1010,6 +1025,16 @@ export class GaitController {
       )
       .addScaledVector(fwd, leanFwd * (this.wallProbe.frontBlocked ? 0.25 : 1.0) + airBraceHunch)
       .addScaledVector(right, this.weightShift + turnBank + teeterShift);
+
+    // Shift torso toward the current supporting leg, without moving foot targets.
+    let supportLean = 0;
+    if (params.dynamicWeightTransfer && grounded && !ragdollMode && landingTier === 0 && !isStumbling) {
+      const l = this.left.isSupported && !this.left.isSwing;
+      const r = this.right.isSupported && !this.right.isSwing;
+      if (l !== r) supportLean = (l ? -1 : 1) * 0.035 * this.strideWeight;
+    }
+    this.supportLean = dampValue(this.supportLean, supportLean, 10, dt);
+    if (params.dynamicWeightTransfer) this.output.chestOffset.addScaledVector(right, this.supportLean);
 
     this.output.headOffset
       .set(0, DEFAULT_ANTHROPOMETRY.neckLen - (landingTier === 3 ? 0.03 * landingCurve : 0) - (!grounded ? 0.025 * braceBlend : 0), 0)
