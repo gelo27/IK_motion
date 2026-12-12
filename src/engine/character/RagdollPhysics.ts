@@ -60,6 +60,7 @@ const _centerVelocity = new THREE.Vector3();
 const _supportPoint = new THREE.Vector3();
 
 export class RagdollPhysics {
+  public anthropometry = { ...DEFAULT_ANTHROPOMETRY };
   public pelvis = makeNode(0, 0.92, 0, 0.14, 3.0);
   public chest = makeNode(0, 1.32, 0, 0.16, 2.8);
   public head = makeNode(0, 1.62, 0, 0.15, 1.4);
@@ -93,8 +94,8 @@ export class RagdollPhysics {
   private readonly bodyIKChains: BodyIKChain[] = Array.from({length: 4}, (_, i) => ({
     root: new THREE.Vector3(), mid: new THREE.Vector3(), end: new THREE.Vector3(),
     target: new THREE.Vector3(), pole: new THREE.Vector3(),
-    proximalLength: i < 2 ? DEFAULT_ANTHROPOMETRY.thighLen : DEFAULT_ANTHROPOMETRY.upperArmLen,
-    distalLength: i < 2 ? DEFAULT_ANTHROPOMETRY.shinLen : DEFAULT_ANTHROPOMETRY.forearmLen,
+    proximalLength: i < 2 ? this.anthropometry.thighLen : this.anthropometry.upperArmLen,
+    distalLength: i < 2 ? this.anthropometry.shinLen : this.anthropometry.forearmLen,
     limits: i < 2 ? KNEE_LIMITS : ELBOW_LIMITS, weight: 0, priority: i < 2 ? 3 : 1,
   }));
 
@@ -109,6 +110,8 @@ export class RagdollPhysics {
       const c = chains[i];
       const left = i % 2 === 0;
       const leg = i < 2;
+      c.proximalLength = leg ? this.anthropometry.thighLen : this.anthropometry.upperArmLen;
+      c.distalLength = leg ? this.anthropometry.shinLen : this.anthropometry.forearmLen;
       c.root.copy(leg ? (left ? anchors.lHip : anchors.rHip) : (left ? anchors.lShoulder : anchors.rShoulder));
       c.mid.copy(leg ? (left ? this.lKnee.pos : this.rKnee.pos) : (left ? this.lElbow.pos : this.rElbow.pos));
       c.end.copy(leg ? (left ? this.lFoot.pos : this.rFoot.pos) : (left ? this.lHand.pos : this.rHand.pos));
@@ -170,21 +173,21 @@ export class RagdollPhysics {
     this._pRight.set(Math.cos(pYaw), 0, -Math.sin(pYaw));
     this.anchors.lHip
       .copy(this.pelvis.pos)
-      .addScaledVector(this._pRight, -DEFAULT_ANTHROPOMETRY.hipHalfWidth);
+      .addScaledVector(this._pRight, -this.anthropometry.hipHalfWidth);
     this.anchors.lHip.y += pelvicList;
     this.anchors.rHip
       .copy(this.pelvis.pos)
-      .addScaledVector(this._pRight, DEFAULT_ANTHROPOMETRY.hipHalfWidth);
+      .addScaledVector(this._pRight, this.anthropometry.hipHalfWidth);
     this.anchors.rHip.y -= pelvicList;
 
     const sYaw = this.facingYaw + shoulderTwist;
     this._sRight.set(Math.cos(sYaw), 0, -Math.sin(sYaw));
     this.anchors.lShoulder
       .copy(this.chest.pos)
-      .addScaledVector(this._sRight, -DEFAULT_ANTHROPOMETRY.shoulderHalfWidth);
+      .addScaledVector(this._sRight, -this.anthropometry.shoulderHalfWidth);
     this.anchors.rShoulder
       .copy(this.chest.pos)
-      .addScaledVector(this._sRight, DEFAULT_ANTHROPOMETRY.shoulderHalfWidth);
+      .addScaledVector(this._sRight, this.anthropometry.shoulderHalfWidth);
 
     return this.anchors;
   }
@@ -218,19 +221,28 @@ export class RagdollPhysics {
     const rightX = Math.cos(yaw);
     const rightZ = -Math.sin(yaw);
 
-    this.pelvis.pos.set(x, y + 0.93, z);
-    this.chest.pos.set(x, y + 1.33, z);
-    this.head.pos.set(x, y + 1.63, z);
-
-    this.lKnee.pos.set(x - rightX * 0.135, y + 0.51, z - rightZ * 0.135);
-    this.lFoot.pos.set(x - rightX * 0.135, y + 0.08, z - rightZ * 0.135);
-    this.rKnee.pos.set(x + rightX * 0.135, y + 0.51, z + rightZ * 0.135);
-    this.rFoot.pos.set(x + rightX * 0.135, y + 0.08, z + rightZ * 0.135);
-
-    this.lElbow.pos.set(x - rightX * 0.25, y + 1.06, z - rightZ * 0.25);
-    this.lHand.pos.set(x - rightX * 0.27, y + 0.80, z - rightZ * 0.27);
-    this.rElbow.pos.set(x + rightX * 0.25, y + 1.06, z + rightZ * 0.25);
-    this.rHand.pos.set(x + rightX * 0.27, y + 0.80, z + rightZ * 0.27);
+    const p = this.anthropometry;
+    const h = p.footSoleOffset / 0.08;
+    const pelvisY = y + p.standingPelvisHeight - 0.002 * h;
+    const chestY = pelvisY + p.spineLen;
+    this.pelvis.pos.set(x, pelvisY, z);
+    this.chest.pos.set(x, chestY, z);
+    this.head.pos.set(x, chestY + p.neckLen, z);
+    const kneeY = y + p.footSoleOffset + p.shinLen;
+    this.lKnee.pos.set(x - rightX * p.hipHalfWidth, kneeY, z - rightZ * p.hipHalfWidth);
+    this.lFoot.pos.set(x - rightX * p.hipHalfWidth, y + p.footSoleOffset, z - rightZ * p.hipHalfWidth);
+    this.rKnee.pos.set(x + rightX * p.hipHalfWidth, kneeY, z + rightZ * p.hipHalfWidth);
+    this.rFoot.pos.set(x + rightX * p.hipHalfWidth, y + p.footSoleOffset, z + rightZ * p.hipHalfWidth);
+    const elbowWidth = p.shoulderHalfWidth + 0.035 * h;
+    const handWidth = elbowWidth + 0.02 * h;
+    const elbowY = chestY - p.upperArmLen + 0.01 * h;
+    const handY = elbowY - p.forearmLen;
+    this.lElbow.pos.set(x - rightX * elbowWidth, elbowY, z - rightZ * elbowWidth);
+    this.lHand.pos.set(x - rightX * handWidth, handY, z - rightZ * handWidth);
+    this.rElbow.pos.set(x + rightX * elbowWidth, elbowY, z + rightZ * elbowWidth);
+    this.rHand.pos.set(x + rightX * handWidth, handY, z + rightZ * handWidth);
+    const radii = [0.14,0.16,0.15,0.085,0.08,0.085,0.08,0.065,0.06,0.065,0.06];
+    for (let i = 0; i < this.allNodes.length; i++) this.allNodes[i].r = radii[i] * h;
 
     for (let i = 0; i < this.allNodes.length; i++) {
       this.allNodes[i].vel.set(0, 0, 0);
@@ -419,21 +431,21 @@ export class RagdollPhysics {
     const rShinR = !this.ragdollMode && rSwinging ? 0.042 : 0.065;
 
     for (let iter = 0; iter < iterations; iter++) {
-      this.solveDistance(this.pelvis, this.chest, DEFAULT_ANTHROPOMETRY.spineLen, 0.96);
-      this.solveDistance(this.chest, this.head, DEFAULT_ANTHROPOMETRY.neckLen, 0.96);
+      this.solveDistance(this.pelvis, this.chest, this.anthropometry.spineLen, 0.96);
+      this.solveDistance(this.chest, this.head, this.anthropometry.neckLen, 0.96);
 
       const anchors = this.updateAnchors(pelvisTwist, shoulderTwist, pelvicList);
-      this.solveAnchorDistance(anchors.lHip, this.lKnee, DEFAULT_ANTHROPOMETRY.thighLen, 0.96);
-      this.solveDistance(this.lKnee, this.lFoot, DEFAULT_ANTHROPOMETRY.shinLen, 0.96);
+      this.solveAnchorDistance(anchors.lHip, this.lKnee, this.anthropometry.thighLen, 0.96);
+      this.solveDistance(this.lKnee, this.lFoot, this.anthropometry.shinLen, 0.96);
 
-      this.solveAnchorDistance(anchors.rHip, this.rKnee, DEFAULT_ANTHROPOMETRY.thighLen, 0.96);
-      this.solveDistance(this.rKnee, this.rFoot, DEFAULT_ANTHROPOMETRY.shinLen, 0.96);
+      this.solveAnchorDistance(anchors.rHip, this.rKnee, this.anthropometry.thighLen, 0.96);
+      this.solveDistance(this.rKnee, this.rFoot, this.anthropometry.shinLen, 0.96);
 
-      this.solveAnchorDistance(anchors.lShoulder, this.lElbow, DEFAULT_ANTHROPOMETRY.upperArmLen, 0.92);
-      this.solveDistance(this.lElbow, this.lHand, DEFAULT_ANTHROPOMETRY.forearmLen, 0.92);
+      this.solveAnchorDistance(anchors.lShoulder, this.lElbow, this.anthropometry.upperArmLen, 0.92);
+      this.solveDistance(this.lElbow, this.lHand, this.anthropometry.forearmLen, 0.92);
 
-      this.solveAnchorDistance(anchors.rShoulder, this.rElbow, DEFAULT_ANTHROPOMETRY.upperArmLen, 0.92);
-      this.solveDistance(this.rElbow, this.rHand, DEFAULT_ANTHROPOMETRY.forearmLen, 0.92);
+      this.solveAnchorDistance(anchors.rShoulder, this.rElbow, this.anthropometry.upperArmLen, 0.92);
+      this.solveDistance(this.rElbow, this.rHand, this.anthropometry.forearmLen, 0.92);
 
       // Anatomical hinge / cone constraints (prevent backward knee bending & extreme spine inversion)
       this.constrainKneeHinge(anchors.lHip, this.lKnee, this.lFoot, anchors.fwd);
