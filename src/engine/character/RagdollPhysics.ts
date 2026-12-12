@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { closestSegmentParameters } from '../math/segmentContact';
 import { applySpringForce, dampValue } from '../math/spring';
 import { FullBodyIK, type BodyIKChain } from '../math/FullBodyIK';
 import { solveTwoBoneIK, KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
@@ -59,6 +60,13 @@ const _centerMass = new THREE.Vector3();
 const _centerVelocity = new THREE.Vector3();
 const _supportPoint = new THREE.Vector3();
 
+interface BodyCapsule {
+  a: THREE.Vector3; b: THREE.Vector3;
+  ownerA: PhysicsNode; ownerB: PhysicsNode;
+  radius: number; group: number;
+  trim: number;
+}
+
 export class RagdollPhysics {
   public anthropometry = { ...DEFAULT_ANTHROPOMETRY };
   public pelvis = makeNode(0, 0.92, 0, 0.14, 3.0);
@@ -88,6 +96,76 @@ export class RagdollPhysics {
     this.rElbow,
     this.rHand,
   ];
+
+  private readonly contactParams = new THREE.Vector2();
+  private readonly contactA = new THREE.Vector3();
+  private readonly contactB = new THREE.Vector3();
+  private readonly contactNormal = new THREE.Vector3();
+  private readonly contactStartA = new THREE.Vector3();
+  private readonly contactStartB = new THREE.Vector3();
+  private capsules: BodyCapsule[] | null = null;
+
+  private solveBodyContacts(anchors: RigAnchors): void {
+    if (!this.capsules) {
+      const segment = (a: THREE.Vector3,b: THREE.Vector3,ownerA: PhysicsNode,ownerB: PhysicsNode,radius: number,group: number,trim=0): BodyCapsule =>
+        ({a,b,ownerA,ownerB,radius,group,trim});
+      this.capsules = [
+        segment(this.pelvis.pos,this.chest.pos,this.pelvis,this.chest,0.155,0),
+        segment(this.head.pos,this.head.pos,this.head,this.head,0.15,1),
+        segment(anchors.lHip,this.lKnee.pos,this.pelvis,this.lKnee,0.083,2,0.20),
+        segment(this.lKnee.pos,this.lFoot.pos,this.lKnee,this.lFoot,0.070,2),
+        segment(anchors.rHip,this.rKnee.pos,this.pelvis,this.rKnee,0.083,3,0.20),
+        segment(this.rKnee.pos,this.rFoot.pos,this.rKnee,this.rFoot,0.070,3),
+        segment(anchors.lShoulder,this.lElbow.pos,this.chest,this.lElbow,0.066,4,0.22),
+        segment(this.lElbow.pos,this.lHand.pos,this.lElbow,this.lHand,0.055,4),
+        segment(anchors.rShoulder,this.rElbow.pos,this.chest,this.rElbow,0.066,5,0.22),
+        segment(this.rElbow.pos,this.rHand.pos,this.rElbow,this.rHand,0.055,5),
+        segment(this.lFoot.pos,this.lFoot.pos,this.lFoot,this.lFoot,0.09,2),
+        segment(this.rFoot.pos,this.rFoot.pos,this.rFoot,this.rFoot,0.09,3),
+        segment(this.lHand.pos,this.lHand.pos,this.lHand,this.lHand,0.065,4),
+        segment(this.rHand.pos,this.rHand.pos,this.rHand,this.rHand,0.065,5),
+      ];
+    }
+    const scale = this.anthropometry.footSoleOffset / 0.08;
+    const capsules = this.capsules;
+    for (let i=0;i<capsules.length;i++) {
+      const a=capsules[i];
+      for(let j=i+1;j<capsules.length;j++) {
+        const b=capsules[j];
+        // Adjacent bones are intentionally connected, not independent colliders.
+        if(a.group===b.group || (a.group===0 && b.group===1)) continue;
+        this.contactStartA.copy(a.a).lerp(a.b,a.trim);
+        this.contactStartB.copy(b.a).lerp(b.b,b.trim);
+        closestSegmentParameters(this.contactStartA,a.b,this.contactStartB,b.b,this.contactParams);
+        const t=a.trim+(1-a.trim)*this.contactParams.x;
+        const u=b.trim+(1-b.trim)*this.contactParams.y;
+        this.contactA.copy(a.a).lerp(a.b,t);
+        this.contactB.copy(b.a).lerp(b.b,u);
+        this.contactNormal.subVectors(this.contactB,this.contactA);
+        const distance=this.contactNormal.length(), minimum=(a.radius+b.radius)*scale;
+        if(distance>=minimum) continue;
+        if(distance>1e-7) this.contactNormal.divideScalar(distance);
+        else {
+          this.contactNormal.subVectors(b.b,b.a).cross(this.contactStartA.subVectors(a.b,a.a));
+          if(this.contactNormal.lengthSq()<1e-9) this.contactNormal.copy(anchors.right).multiplyScalar(j%2?1:-1);
+          this.contactNormal.normalize();
+        }
+        // Barycentric gradients, combined for point colliders and shared physical owners.
+        const wa0=1-t,wa1=t,wb0=1-u,wb1=u;
+        const ga0=-wa0+(a.ownerA===a.ownerB?-wa1:0)+(a.ownerA===b.ownerA?wb0:0)+(a.ownerA===b.ownerB?wb1:0);
+        const ga1=a.ownerB===a.ownerA?0:-wa1+(a.ownerB===b.ownerA?wb0:0)+(a.ownerB===b.ownerB?wb1:0);
+        const gb0=b.ownerA===a.ownerA||b.ownerA===a.ownerB?0:wb0+(b.ownerA===b.ownerB?wb1:0);
+        const gb1=b.ownerB===a.ownerA||b.ownerB===a.ownerB||b.ownerB===b.ownerA?0:wb1;
+        const denom=ga0*ga0*a.ownerA.invMass+ga1*ga1*a.ownerB.invMass+gb0*gb0*b.ownerA.invMass+gb1*gb1*b.ownerB.invMass;
+        if(denom<1e-9) continue;
+        const correction=Math.min(0.045*scale,Math.max(0,minimum-distance-0.002*scale))*0.85/denom;
+        a.ownerA.pos.addScaledVector(this.contactNormal,ga0*a.ownerA.invMass*correction);
+        a.ownerB.pos.addScaledVector(this.contactNormal,ga1*a.ownerB.invMass*correction);
+        b.ownerA.pos.addScaledVector(this.contactNormal,gb0*b.ownerA.invMass*correction);
+        b.ownerB.pos.addScaledVector(this.contactNormal,gb1*b.ownerB.invMass*correction);
+      }
+    }
+  }
 
   private readonly bodyIK = new FullBodyIK();
   private readonly bodyIKOffset = new THREE.Vector3();
@@ -629,6 +707,10 @@ export class RagdollPhysics {
         this.constrainShoulder(anchors.rShoulder, this.rElbow, anchors.fwd);
       }
 
+      // Full segment contacts only during ragdoll/recovery; preserve existing gait.
+      if (this.ragdollMode) {
+        this.solveBodyContacts(anchors);
+      } else {
       // Self-collisions
       this.pushOutOfSegment(this.lElbow, this.pelvis.pos, this.chest.pos, 0.175);
       this.pushOutOfSegment(this.lHand, this.pelvis.pos, this.chest.pos, 0.175);
@@ -642,6 +724,7 @@ export class RagdollPhysics {
       this.separateSegmentMid(anchors.lHip, this.lKnee, anchors.rHip, this.rKnee, 0.19);
       this.separateSegmentMid(this.lKnee.pos, this.lFoot, this.rKnee.pos, this.rFoot, 0.18);
       this.separateNodes(this.lHand, this.rHand, 0.15);
+      }
 
       // World OBB sphere constraints
       for (let i = 0; i < this.allNodes.length; i++) {
