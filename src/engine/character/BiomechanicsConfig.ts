@@ -37,3 +37,21 @@ export interface TerrainProbeResult {
   isSlope: boolean;
   supportY: number;
 }
+
+/** Per-character dimensions. Height is total standing height, not just torso scale. */
+export function createAnthropometry(height = 1.8, legRatio = 1, armRatio = 1): AnthropometryConfig {
+  const h = Math.max(1.4, Math.min(2.2, Number.isFinite(height) ? height : 1.8)) / 1.8;
+  const l = Math.max(0.8, Math.min(1.2, Number.isFinite(legRatio) ? legRatio : 1));
+  const a = Math.max(0.75, Math.min(1.25, Number.isFinite(armRatio) ? armRatio : 1));
+  const legScale = h * l;
+  // Compensate leg length by torso length to keep overall height independent.
+  const torsoScale = h * (1 - 0.86 * (l - 1) / 0.70);
+  return {
+    thighLen: 0.43 * legScale, shinLen: 0.43 * legScale,
+    upperArmLen: 0.28 * h * a, forearmLen: 0.26 * h * a,
+    spineLen: 0.40 * torsoScale, neckLen: 0.30 * torsoScale,
+    hipHalfWidth: 0.135 * h, shoulderHalfWidth: 0.215 * h,
+    footSoleOffset: 0.08 * h,
+    standingPelvisHeight: (0.072 + 0.86 * l) * h,
+  };
+}
