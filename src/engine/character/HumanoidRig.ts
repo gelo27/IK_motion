@@ -400,6 +400,25 @@ export class HumanoidRig {
     const lShoulder = _renderAnchors[2].copy(a.lShoulder).sub(ragdoll.chest.pos).add(chest);
     const rShoulder = _renderAnchors[3].copy(a.rShoulder).sub(ragdoll.chest.pos).add(chest);
 
+    const p = ragdoll.anthropometry;
+    const h = p.footSoleOffset / 0.08;
+    this.spineMesh.scale.set(h, p.spineLen / 0.40, h);
+    this.pelvisMesh.scale.setScalar(h);
+    this.neckMesh.scale.set(h, p.neckLen / 0.30, h);
+    this.headGroup.scale.setScalar(h);
+    this.lThigh.scale.set(h, p.thighLen / 0.43, h);
+    this.rThigh.scale.copy(this.lThigh.scale);
+    this.lShin.scale.set(h, p.shinLen / 0.43, h);
+    this.rShin.scale.copy(this.lShin.scale);
+    this.lUpperArm.scale.set(h, p.upperArmLen / 0.28, h);
+    this.rUpperArm.scale.copy(this.lUpperArm.scale);
+    this.lForearm.scale.set(h, p.forearmLen / 0.26, h);
+    this.rForearm.scale.copy(this.lForearm.scale);
+    this.lFootGroup.scale.setScalar(h);
+    this.rFootGroup.scale.setScalar(h);
+    this.lHandGroup.scale.setScalar(h);
+    this.rHandGroup.scale.setScalar(h);
+
     // Spine, pelvis & neck
     this.orientBetween(this.spineMesh, pelvis, chest, ragdoll.facingYaw + gait.shoulderTwist * 0.5);
     this.pelvisMesh.position.copy(pelvis);
@@ -436,6 +455,12 @@ export class HumanoidRig {
       this.secondaryVelocity = (this.secondaryVelocity - omega * j * dt) * decay;
       this.headGroup.rotateZ(this.secondaryRoll);
     } else { this.secondaryRoll = 0; this.secondaryVelocity = 0; }
+
+    // Crouch takes precedence over horizon-stabilized gaze.
+    if (gait.crouchDepth > 0.005 && !ragdoll.ragdollMode) {
+      const bend = THREE.MathUtils.clamp(gait.crouchDepth / 0.6, 0, 1);
+      this.headGroup.rotateX(bend * 0.65);
+    }
 
     // Legs (notice orientBetween aligns local +Y from pA to pB, so knee->hip keeps top collar at hip)
     this.orientBetween(this.lThigh, lKnee, lHip);
@@ -497,7 +522,7 @@ export class HumanoidRig {
     group.quaternion.setFromEuler(_footEuler);
     if (!grounded || foot.isSwing || !foot.locked || Math.abs(foot.pivotPitch) < 1e-5) return;
     // Boot sole spans local Z [-0.08, 0.15], bottom Y = -0.078.
-    _footPivot.set(0, -0.078, foot.pivotPitch > 0 ? -0.08 : 0.15);
+    _footPivot.set(0, -0.078, foot.pivotPitch > 0 ? -0.08 : 0.15).multiplyScalar(group.scale.x);
     _footEuler.set(-(foot.pitch - foot.pivotPitch), yaw, foot.roll, 'YXZ');
     _footBaseQuat.setFromEuler(_footEuler);
     _footRotatedPivot.copy(_footPivot).applyQuaternion(group.quaternion);
