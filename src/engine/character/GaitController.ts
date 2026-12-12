@@ -917,7 +917,23 @@ export class GaitController {
       DEFAULT_ANTHROPOMETRY.standingPelvisHeight - walkBaseDrop - runBaseDrop - climbSoft - descendSoft;
 
     const effectiveLandingSquash = landingTier > 0 ? landingSquash * landingCurve : landingSquash;
-    const nextTargetPelvisY = this.smoothFloorY + standingPelvisY + strideBob - effectiveLandingSquash;
+    let nextTargetPelvisY = this.smoothFloorY + standingPelvisY + strideBob - effectiveLandingSquash;
+    // Limit pelvis height using the actual reach of planted, supported legs.
+    // Leave flight, mantling and unsupported feet out of the constraint.
+    if (grounded && params.ikFootLock && this.runBlend < 0.5) {
+      const maxReach = (DEFAULT_ANTHROPOMETRY.thighLen + DEFAULT_ANTHROPOMETRY.shinLen) * 0.988;
+      for (let side = 0; side < 2; side++) {
+        const foot = side === 0 ? this.left : this.right;
+        const hip = side === 0 ? lHip : rHip;
+        if (foot.isSwing || !foot.locked || !foot.isSupported || foot.supportGroundY <= -9) continue;
+        const dx = hip.x - foot.plantedPos.x;
+        const dz = hip.z - foot.plantedPos.z;
+        const verticalReach = Math.sqrt(Math.max(0, maxReach * maxReach - dx * dx - dz * dz));
+        const limit = foot.plantedPos.y + verticalReach - (hip.y - pelvisPos.y);
+        // Bound the correction so an unreachable contact cannot collapse the torso.
+        nextTargetPelvisY = Math.min(nextTargetPelvisY, Math.max(limit, this.smoothFloorY + standingPelvisY - 0.18));
+      }
+    }
     this.output.targetPelvisY = nextTargetPelvisY;
     this.output.targetPelvisVelY = THREE.MathUtils.clamp((nextTargetPelvisY - this.prevTargetPelvisY) / Math.max(1e-4, dt), -4.5, 4.5);
     this.prevTargetPelvisY = nextTargetPelvisY;
@@ -1727,9 +1743,14 @@ export class GaitController {
         const maxLockReach = Math.min(0.44, Math.max(0.28, strideHalf * 1.32));
         if (dx * dx + dz * dz > maxLockReach * maxLockReach) {
           const dist = Math.hypot(dx, dz);
-          const scale = maxLockReach / dist;
-          foot.plantedPos.x = hipPos.x + dx * scale;
-          foot.plantedPos.z = hipPos.z + dz * scale;
+          // Preserve the world-space contact until the leg really needs recovery.
+          // Extreme overreach retains the existing safety release, rather than dragging on every stride.
+          const recoveryReach = maxLockReach + 0.12;
+          if (dist > recoveryReach) {
+            const recoveryScale = recoveryReach / dist;
+            foot.plantedPos.x = hipPos.x + dx * recoveryScale;
+            foot.plantedPos.z = hipPos.z + dz * recoveryScale;
+          }
         }
         _rayOrigin.set(foot.plantedPos.x, hipPos.y + 0.70, foot.plantedPos.z);
         if (world.raycast(_rayOrigin, _rayDown, 3.0, _footHit)) {
@@ -1789,10 +1810,10 @@ export class GaitController {
     _relToPelvis.copy(foot.targetPos).sub(pelvisPos);
     const lat = _relToPelvis.dot(right);
     const minMedial = 0.065;
-    if (lat * foot.side < minMedial) {
+    if (lat * foot.side < minMedial && (!grounded || isSwing || !params.ikFootLock || !foot.locked)) {
       const push = minMedial * foot.side - lat;
       foot.targetPos.addScaledVector(right, push);
-      if (!isSwing) {
+      if (!isSwing && (!params.ikFootLock || !foot.locked)) {
         foot.plantedPos.addScaledVector(right, push * 0.5);
       }
     }
