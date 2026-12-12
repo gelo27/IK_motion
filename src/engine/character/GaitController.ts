@@ -287,6 +287,7 @@ function makeFootState(side: -1 | 1): FootGaitState {
 }
 
 export class GaitController {
+  public anthropometry = { ...DEFAULT_ANTHROPOMETRY };
   public left: FootGaitState = makeFootState(-1);
   public right: FootGaitState = makeFootState(1);
 
@@ -323,7 +324,7 @@ export class GaitController {
   private recoveryHold = 0;
   private smoothSlopeGrade = 0;
   private smoothFloorY = 0;
-  private prevTargetPelvisY = DEFAULT_ANTHROPOMETRY.standingPelvisHeight;
+  private prevTargetPelvisY = this.anthropometry.standingPelvisHeight;
   private floorYInitialized = false;
   private lWallBlend = 0;
   private rWallBlend = 0;
@@ -333,7 +334,7 @@ export class GaitController {
   private output: GaitFrameOutput = {
     locomotionState: 'idle',
     terrain: classifyTerrainProbe(0, 0, 0, 1, 1),
-    targetPelvisY: DEFAULT_ANTHROPOMETRY.standingPelvisHeight,
+    targetPelvisY: this.anthropometry.standingPelvisHeight,
     targetPelvisVelY: 0,
     pelvisTwist: 0,
     shoulderTwist: 0,
@@ -381,8 +382,8 @@ export class GaitController {
     this.floorYInitialized = false;
     this.prevTargetPelvisY =
       (lFootPos.y + rFootPos.y) * 0.5 -
-      DEFAULT_ANTHROPOMETRY.footSoleOffset +
-      DEFAULT_ANTHROPOMETRY.standingPelvisHeight;
+      this.anthropometry.footSoleOffset +
+      this.anthropometry.standingPelvisHeight;
     this.output.targetPelvisY = this.prevTargetPelvisY;
     this.output.targetPelvisVelY = 0;
     this.lWallBlend = 0;
@@ -397,7 +398,7 @@ export class GaitController {
     this.mantle.progress = 0;
     this.mantle.cooldown = 0;
 
-    const footFloorY = (lFootPos.y + rFootPos.y) * 0.5 - DEFAULT_ANTHROPOMETRY.footSoleOffset;
+    const footFloorY = (lFootPos.y + rFootPos.y) * 0.5 - this.anthropometry.footSoleOffset;
     this.left.plantedPos.copy(lFootPos);
     this.left.plantedNormal.set(0, 1, 0);
     this.left.swingStartPos.copy(lFootPos);
@@ -500,15 +501,17 @@ export class GaitController {
       for (let row = -1; row <= 2; row++) {
         const distance = row < 0 ? -0.20 : row * ahead * 0.5;
         for (let side = -1; side <= 1; side++) {
-          _rayOrigin.set(pelvis.x + dx * distance + dz * side * 0.19, floor + 0.55,
+          _rayOrigin.set(pelvis.x + dx * distance + dz * side * 0.19, floor + Math.min(0.55, this.anthropometry.standingPelvisHeight * 0.6),
             pelvis.z + dz * distance - dx * side * 0.19);
-          const hit = world.raycast(_rayOrigin, _upVec, 1.45, _edgeHit);
+          const hit = world.raycast(_rayOrigin, _upVec, 2.1, _edgeHit);
           if (hit && hit.normal.y < -0.45) clearance = Math.min(clearance, hit.point.y - floor);
         }
       }
     }
-    const target = THREE.MathUtils.clamp(1.85 - clearance, 0, 0.60);
-    this.ceilingBlocked = clearance < 1.25;
+    const height = this.anthropometry.standingPelvisHeight + this.anthropometry.spineLen + this.anthropometry.neckLen + 0.218;
+    const scale = height / 1.85;
+    const target = THREE.MathUtils.clamp(height - clearance, 0, 0.60 * scale);
+    this.ceilingBlocked = clearance < height - 0.60 * scale;
     this.crouchDepth = dampValue(this.crouchDepth, target, target > this.crouchDepth ? 18 : 5, dt);
   }
 
@@ -708,7 +711,8 @@ export class GaitController {
     this.strideWeight = dampValue(this.strideWeight, targetStrideW, isStumbling ? 14 : 8.5, dt);
 
     // Smooth biomechanical Walk -> Run transition (subdued on stairs & steep climbs for clean footwork)
-    const rawRunT = THREE.MathUtils.clamp((horizSpeed - 2.65) / 1.65, 0, 1);
+    const paceScale = Math.sqrt((this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86);
+    const rawRunT = THREE.MathUtils.clamp((horizSpeed / paceScale - 2.65) / 1.65, 0, 1);
     const targetRunBlend = rawRunT * rawRunT * (3 - 2 * rawRunT);
     const climbDamp = terrain.isStairAscent || terrain.isStairDescent ? 0.18 : terrain.isSlope ? 0.45 : 1.0;
     this.runBlend = dampValue(this.runBlend, targetRunBlend * climbDamp * (1 - Math.min(1, this.crouchDepth * 4)), 8, dt);
@@ -724,7 +728,8 @@ export class GaitController {
           ? Math.max(0.76, 1 - gradeMag * 0.28)
           : 1.0;
 
-    let strideHalf = Math.min(0.40, 0.12 + horizSpeed * 0.10) * this.strideWeight * slopeStrideScale;
+    const legScale = (this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86;
+    let strideHalf = Math.min(0.40 * legScale, 0.12 * legScale + horizSpeed * 0.10) * this.strideWeight * slopeStrideScale;
     strideHalf *= 1 - Math.min(0.35, this.crouchDepth * 0.55);
     if (turnInPlace && !isStumbling) strideHalf = 0;
     if (terrain.isStairAscent) {
@@ -871,7 +876,7 @@ export class GaitController {
 
         // Visually suspend dangling foot in empty air instead of stretching 0.7m down to the lower ground
         const hangY = Math.max(
-          danglingFoot.supportGroundY + DEFAULT_ANTHROPOMETRY.footSoleOffset,
+          danglingFoot.supportGroundY + this.anthropometry.footSoleOffset,
           danglingHip.y - 0.74
         );
         danglingFoot.targetPos.y = hangY;
@@ -886,8 +891,8 @@ export class GaitController {
           danglingHip,
           danglingFoot.targetPos,
           _poleHint,
-          DEFAULT_ANTHROPOMETRY.thighLen,
-          DEFAULT_ANTHROPOMETRY.shinLen,
+          this.anthropometry.thighLen,
+          this.anthropometry.shinLen,
           danglingFoot.kneeTarget,
           danglingFoot.targetPos,
           0.992, KNEE_LIMITS, danglingFoot.prevKneePos
@@ -937,10 +942,10 @@ export class GaitController {
 
     // Smooth continuous pelvis reference height (supported feet only so dangling foot never drags pelvis)
     const lFloor = this.left.isSupported
-      ? this.left.plantedPos.y - DEFAULT_ANTHROPOMETRY.footSoleOffset
+      ? this.left.plantedPos.y - this.anthropometry.footSoleOffset
       : terrain.centerY;
     const rFloor = this.right.isSupported
-      ? this.right.plantedPos.y - DEFAULT_ANTHROPOMETRY.footSoleOffset
+      ? this.right.plantedPos.y - this.anthropometry.footSoleOffset
       : terrain.centerY;
     const stanceAvgY = (lFloor + rFloor) * 0.5;
     const stanceHighY = Math.max(lFloor, rFloor);
@@ -974,14 +979,14 @@ export class GaitController {
     const climbSoft = this.smoothSlopeGrade > 0.08 ? Math.min(0.018, this.smoothSlopeGrade * 0.035) : 0;
     const descendSoft = this.smoothSlopeGrade < -0.08 ? Math.min(0.055, Math.abs(this.smoothSlopeGrade) * 0.075) : 0;
     const standingPelvisY =
-      DEFAULT_ANTHROPOMETRY.standingPelvisHeight - walkBaseDrop - runBaseDrop - climbSoft - descendSoft;
+      this.anthropometry.standingPelvisHeight - walkBaseDrop - runBaseDrop - climbSoft - descendSoft;
 
     const effectiveLandingSquash = landingTier > 0 ? landingSquash * landingCurve : landingSquash;
     let nextTargetPelvisY = this.smoothFloorY + standingPelvisY + strideBob - effectiveLandingSquash - this.crouchDepth * 0.82;
     // Limit pelvis height using the actual reach of planted, supported legs.
     // Leave flight, mantling and unsupported feet out of the constraint.
     if (grounded && params.ikFootLock && this.runBlend < 0.5 && landingTier === 0 && !terrain.isStairAscent && !(terrain.isSlope && this.smoothSlopeGrade > 0.06)) {
-      const maxReach = (DEFAULT_ANTHROPOMETRY.thighLen + DEFAULT_ANTHROPOMETRY.shinLen) * 0.988;
+      const maxReach = (this.anthropometry.thighLen + this.anthropometry.shinLen) * 0.988;
       for (let side = 0; side < 2; side++) {
         const foot = side === 0 ? this.left : this.right;
         const hip = side === 0 ? lHip : rHip;
@@ -1048,7 +1053,7 @@ export class GaitController {
     this.output.chestOffset
       .set(
         counterLeanX + wallBraceBackX + airSlipX,
-        DEFAULT_ANTHROPOMETRY.spineLen + breathe - this.crouchDepth * 0.10 - landingChestDrop - (!grounded ? 0.04 * braceBlend : 0),
+        this.anthropometry.spineLen + breathe - this.crouchDepth * 0.10 - landingChestDrop - (!grounded ? 0.04 * braceBlend : 0),
         counterLeanZ + wallBraceBackZ + airSlipZ
       )
       .addScaledVector(fwd, leanFwd * (this.wallProbe.frontBlocked ? 0.25 : 1.0) + airBraceHunch)
@@ -1065,7 +1070,7 @@ export class GaitController {
     if (params.dynamicWeightTransfer) this.output.chestOffset.addScaledVector(right, this.supportLean);
 
     this.output.headOffset
-      .set(0, DEFAULT_ANTHROPOMETRY.neckLen - this.crouchDepth * 0.12 - (landingTier === 3 ? 0.03 * landingCurve : 0) - (!grounded ? 0.025 * braceBlend : 0), 0)
+      .set(0, this.anthropometry.neckLen - this.crouchDepth * 0.12 - (landingTier === 3 ? 0.03 * landingCurve : 0) - (!grounded ? 0.025 * braceBlend : 0), 0)
       .addScaledVector(
         fwd,
         0.015 - this.smoothSlopeGrade * 0.04 + (landingTier >= 2 ? 0.05 * landingCurve : 0) + (!grounded ? 0.05 * braceBlend : 0)
@@ -1075,7 +1080,8 @@ export class GaitController {
     // Arm counter-swing + uphill drive + landing counterbalance / edge-teeter flare
     const armPhase = Math.sin(this.cycle * Math.PI * 2);
     const climbArmBoost = terrain.isStairAscent || this.smoothSlopeGrade > 0.10 ? 1.28 : 1.0;
-    const swingAmp = Math.min(0.40, (0.12 + horizSpeed * 0.065) * climbArmBoost) * this.strideWeight;
+    const armScale = (this.anthropometry.upperArmLen + this.anthropometry.forearmLen) / 0.54;
+    const swingAmp = armScale * Math.min(0.40, (0.12 + horizSpeed * 0.065) * climbArmBoost) * this.strideWeight;
     const lArmFwd = armPhase * swingAmp;
     const rArmFwd = -armPhase * swingAmp;
     const runArmBend = (this.runBlend * 0.22 + (climbArmBoost > 1 ? 0.08 : 0)) * this.strideWeight;
@@ -1103,25 +1109,25 @@ export class GaitController {
       .copy(lShoulder)
       .addScaledVector(right, -0.075 - airFlare * 0.55 - lLandBal * 0.5)
       .addScaledVector(fwd, lArmFwd * 0.55 - 0.025 - runArmBend * 0.35 + landArmFwd * 0.4);
-    this.output.lElbowTarget.y += -0.26 + airLift * 0.5 + runArmBend * 0.25 + lLandBal * 0.4;
+    this.output.lElbowTarget.y += -0.26 * armScale + airLift * 0.5 + runArmBend * 0.25 + lLandBal * 0.4;
 
     this.output.lHandTarget
       .copy(this.output.lElbowTarget)
       .addScaledVector(right, -0.02 - airFlare * 0.5 - lLandBal * 0.7)
       .addScaledVector(fwd, lArmFwd + 0.055 + runArmBend * 0.92 + landArmFwd);
-    this.output.lHandTarget.y += -0.24 + airLift + runArmBend + lLandBal;
+    this.output.lHandTarget.y += -0.24 * armScale + airLift + runArmBend + lLandBal;
 
     this.output.rElbowTarget
       .copy(rShoulder)
       .addScaledVector(right, 0.075 + airFlare * 0.55 + rLandBal * 0.5)
       .addScaledVector(fwd, rArmFwd * 0.55 - 0.025 - runArmBend * 0.35 + landArmFwd * 0.4);
-    this.output.rElbowTarget.y += -0.26 + airLift * 0.5 + runArmBend * 0.25 + rLandBal * 0.4;
+    this.output.rElbowTarget.y += -0.26 * armScale + airLift * 0.5 + runArmBend * 0.25 + rLandBal * 0.4;
 
     this.output.rHandTarget
       .copy(this.output.rElbowTarget)
       .addScaledVector(right, 0.02 + airFlare * 0.5 + rLandBal * 0.7)
       .addScaledVector(fwd, rArmFwd + 0.055 + runArmBend * 0.92 + landArmFwd);
-    this.output.rHandTarget.y += -0.24 + airLift + runArmBend + rLandBal;
+    this.output.rHandTarget.y += -0.24 * armScale + airLift + runArmBend + rLandBal;
 
     // Euphoria Airborne Arms: active windmill flailing smoothly transitioning into predictive catchFall brace before impact
     if (!grounded && (flailWeight > 0.02 || braceBlend > 0.02)) {
@@ -1205,8 +1211,8 @@ export class GaitController {
             shoulder,
             _landingHandGoal,
             _armPole,
-            DEFAULT_ANTHROPOMETRY.upperArmLen,
-            DEFAULT_ANTHROPOMETRY.forearmLen,
+            this.anthropometry.upperArmLen,
+            this.anthropometry.forearmLen,
             _landingElbowGoal,
             _clampedHand,
             0.96, ELBOW_LIMITS
@@ -1338,8 +1344,8 @@ export class GaitController {
       shoulder,
       _wallHandGoal,
       _armPole,
-      DEFAULT_ANTHROPOMETRY.upperArmLen,
-      DEFAULT_ANTHROPOMETRY.forearmLen,
+      this.anthropometry.upperArmLen,
+      this.anthropometry.forearmLen,
       _wallElbowGoal,
       _clampedHand,
       0.95, ELBOW_LIMITS
@@ -1421,10 +1427,10 @@ export class GaitController {
         ? Math.sin(Math.min(1, t / 0.62) * Math.PI) * 0.16 + 0.06
         : THREE.MathUtils.lerp(0.06, 0.02, (t - 0.62) / 0.38);
     this.output.chestOffset
-      .set(0, DEFAULT_ANTHROPOMETRY.spineLen, 0)
+      .set(0, this.anthropometry.spineLen, 0)
       .addScaledVector(_mantleFwd, chestFwdLean);
     this.output.headOffset
-      .set(0, DEFAULT_ANTHROPOMETRY.neckLen, 0)
+      .set(0, this.anthropometry.neckLen, 0)
       .addScaledVector(_mantleFwd, 0.03);
 
     // 3. Hands IK: reach cleanly onto ledge lip -> press body upward with elbows pointing smoothly back-out (zero flip!) -> release softly
@@ -1470,8 +1476,8 @@ export class GaitController {
         shoulder,
         _wallHandGoal,
         _armPole,
-        DEFAULT_ANTHROPOMETRY.upperArmLen,
-        DEFAULT_ANTHROPOMETRY.forearmLen,
+        this.anthropometry.upperArmLen,
+        this.anthropometry.forearmLen,
         outElbow,
         outHand,
         0.96, ELBOW_LIMITS
@@ -1490,7 +1496,7 @@ export class GaitController {
     const updateMantleFoot = (foot: FootGaitState, hip: THREE.Vector3, isLead: boolean) => {
       const startT = isLead ? 0.14 : 0.34;
       const endT = isLead ? 0.54 : 0.80;
-      const topFootY = m.topY + DEFAULT_ANTHROPOMETRY.footSoleOffset;
+      const topFootY = m.topY + this.anthropometry.footSoleOffset;
       const landDistPastLip = isLead ? 0.28 : 0.44;
       const topTargetX = m.ledgeLip.x + _mantleFwd.x * landDistPastLip + _mantleRight.x * foot.side * 0.135;
       const topTargetZ = m.ledgeLip.z + _mantleFwd.z * landDistPastLip + _mantleRight.z * foot.side * 0.135;
@@ -1545,8 +1551,8 @@ export class GaitController {
         hip,
         foot.targetPos,
         _poleHint,
-        DEFAULT_ANTHROPOMETRY.thighLen,
-        DEFAULT_ANTHROPOMETRY.shinLen,
+        this.anthropometry.thighLen,
+        this.anthropometry.shinLen,
         foot.kneeTarget,
         foot.targetPos,
         0.992, KNEE_LIMITS, foot.prevKneePos
@@ -1674,7 +1680,7 @@ export class GaitController {
       const pedalPhase = airTime * 9.0 + (foot.side === -1 ? 0 : Math.PI);
       const fwdOffset = 0.06 + Math.sin(pedalPhase) * 0.22 * pedalWeight + 0.05 * braceBlend;
       const latOffset = foot.side * (0.04 * pedalWeight + 0.03 * braceBlend);
-      const vertExtend = THREE.MathUtils.lerp(
+      const vertExtend = ((this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86) * THREE.MathUtils.lerp(
         -0.80 + tuck + Math.cos(pedalPhase) * 0.16 * pedalWeight,
         -0.82,
         braceBlend
@@ -1712,7 +1718,7 @@ export class GaitController {
       let landNormalY = hasLandHit ? _footHit.normal.y : 1;
 
       // On stair ascent, if primary land point is still on the old tread, check 0.14m further onto the next tread
-      if (terrain.isStairAscent && landY <= foot.swingStartPos.y - DEFAULT_ANTHROPOMETRY.footSoleOffset + 0.04) {
+      if (terrain.isStairAscent && landY <= foot.swingStartPos.y - this.anthropometry.footSoleOffset + 0.04) {
         _altSampleXZ.copy(_sampleXZ).addScaledVector(_moveNorm, 0.14);
         _rayOrigin.set(_altSampleXZ.x, Math.max(hipPos.y + 0.80, pelvisPos.y + 0.75), _altSampleXZ.z);
         if (world.raycast(_rayOrigin, _rayDown, 3.2, _altFootHit)) {
@@ -1728,7 +1734,7 @@ export class GaitController {
         }
       }
 
-      const deltaY = landY + DEFAULT_ANTHROPOMETRY.footSoleOffset - foot.swingStartPos.y;
+      const deltaY = landY + this.anthropometry.footSoleOffset - foot.swingStartPos.y;
       const isClimbingStep = deltaY > 0.055;
       const isDescendingStep = deltaY < -0.055;
 
@@ -1737,7 +1743,7 @@ export class GaitController {
       const midZ = THREE.MathUtils.lerp(foot.swingStartPos.z, _sampleXZ.z, 0.55);
       _rayOrigin.set(midX, Math.max(hipPos.y + 0.75, pelvisPos.y + 0.70), midZ);
       const hasEdgeHit = world.raycast(_rayOrigin, _rayDown, 3.2, _edgeHit);
-      const midEdgeY = hasEdgeHit ? _edgeHit.point.y + DEFAULT_ANTHROPOMETRY.footSoleOffset : Math.max(foot.swingStartPos.y, landY + DEFAULT_ANTHROPOMETRY.footSoleOffset);
+      const midEdgeY = hasEdgeHit ? _edgeHit.point.y + this.anthropometry.footSoleOffset : Math.max(foot.swingStartPos.y, landY + this.anthropometry.footSoleOffset);
 
       let horizT: number;
       if (isClimbingStep && landNormalY > 0.96) {
@@ -1753,14 +1759,14 @@ export class GaitController {
 
       const speedStepScale = Math.min(1.42, 0.54 + horizSpeed * 0.22);
       const baseLift = params.stepHeight * speedStepScale * this.strideWeight * (1 + this.runBlend * 0.18) * (1 - Math.min(0.35, this.crouchDepth * 0.55));
-      const endY = landY + DEFAULT_ANTHROPOMETRY.footSoleOffset;
+      const endY = landY + this.anthropometry.footSoleOffset;
 
       // One shared under-foot probe for clearance and support.
       _rayOrigin.set(tx, Math.max(hipPos.y + 0.75, pelvisPos.y + 0.70), tz);
       const curUnderHit = world.raycast(_rayOrigin, _rayDown, 3.2, _edgeHit);
       let ty: number;
       if (isClimbingStep || terrain.isStairAscent) {
-        const stairTargetY = terrain.aheadY + DEFAULT_ANTHROPOMETRY.footSoleOffset;
+        const stairTargetY = terrain.aheadY + this.anthropometry.footSoleOffset;
         const apexY = Math.max(foot.swingStartPos.y, endY, midEdgeY, stairTargetY) + Math.max(0.14, baseLift * 0.72);
         if (swT < 0.38) {
           const riseT = swT / 0.38;
@@ -1783,7 +1789,7 @@ export class GaitController {
         }
       } else {
         // Level or smooth slope: raycast directly beneath current (tx, tz) so swing foot NEVER clips into ramps!
-        const surfaceUnderY = curUnderHit ? _edgeHit.point.y + DEFAULT_ANTHROPOMETRY.footSoleOffset : terrain.centerY + DEFAULT_ANTHROPOMETRY.footSoleOffset;
+        const surfaceUnderY = curUnderHit ? _edgeHit.point.y + this.anthropometry.footSoleOffset : terrain.centerY + this.anthropometry.footSoleOffset;
         const baseH = Math.max(THREE.MathUtils.lerp(foot.swingStartPos.y, endY, horizT), surfaceUnderY);
         ty = baseH + Math.sin(swT * Math.PI) * baseLift + flightLift;
       }
@@ -1804,7 +1810,7 @@ export class GaitController {
         _rayOrigin.set(foot.targetPos.x, Math.max(hipPos.y + 0.70, pelvisPos.y + 0.65), foot.targetPos.z);
         const hasPlantHit = world.raycast(_rayOrigin, _rayDown, 3.0, _footHit);
         if (hasPlantHit) {
-          foot.plantedPos.set(foot.targetPos.x, _footHit.point.y + DEFAULT_ANTHROPOMETRY.footSoleOffset, foot.targetPos.z);
+          foot.plantedPos.set(foot.targetPos.x, _footHit.point.y + this.anthropometry.footSoleOffset, foot.targetPos.z);
           foot.plantedNormal.copy(_footHit.normal);
           foot.supportGroundY = _footHit.point.y;
           this.output.stepEvents.push({
@@ -1822,7 +1828,8 @@ export class GaitController {
       if (params.ikFootLock && this.strideWeight > 0.12) {
         const dx = foot.plantedPos.x - hipPos.x;
         const dz = foot.plantedPos.z - hipPos.z;
-        const maxLockReach = Math.min(0.44, Math.max(0.28, strideHalf * 1.32));
+        const legScale = (this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86;
+        const maxLockReach = Math.min(0.44 * legScale, Math.max(0.28 * legScale, strideHalf * 1.32));
         if (dx * dx + dz * dz > maxLockReach * maxLockReach) {
           const dist = Math.hypot(dx, dz);
           const scale = maxLockReach / dist;
@@ -1831,7 +1838,7 @@ export class GaitController {
         }
         _rayOrigin.set(foot.plantedPos.x, hipPos.y + 0.70, foot.plantedPos.z);
         if (world.raycast(_rayOrigin, _rayDown, 3.0, _footHit)) {
-          foot.plantedPos.y = _footHit.point.y + DEFAULT_ANTHROPOMETRY.footSoleOffset;
+          foot.plantedPos.y = _footHit.point.y + this.anthropometry.footSoleOffset;
           foot.plantedNormal.copy(_footHit.normal);
           foot.supportGroundY = _footHit.point.y;
         } else {
@@ -1851,7 +1858,7 @@ export class GaitController {
           }
           _rayOrigin.set(foot.plantedPos.x, hipPos.y + 0.65, foot.plantedPos.z);
           if (world.raycast(_rayOrigin, _rayDown, 3.0, _footHit)) {
-            foot.plantedPos.y = _footHit.point.y + DEFAULT_ANTHROPOMETRY.footSoleOffset;
+            foot.plantedPos.y = _footHit.point.y + this.anthropometry.footSoleOffset;
             foot.plantedNormal.copy(_footHit.normal);
             foot.supportGroundY = _footHit.point.y;
           } else {
@@ -1861,7 +1868,7 @@ export class GaitController {
         } else {
           _rayOrigin.set(_sampleXZ.x, hipPos.y + 0.65, _sampleXZ.z);
           if (world.raycast(_rayOrigin, _rayDown, 3.0, _footHit)) {
-            foot.plantedPos.set(_sampleXZ.x, _footHit.point.y + DEFAULT_ANTHROPOMETRY.footSoleOffset, _sampleXZ.z);
+            foot.plantedPos.set(_sampleXZ.x, _footHit.point.y + this.anthropometry.footSoleOffset, _sampleXZ.z);
             foot.plantedNormal.copy(_footHit.normal);
             foot.supportGroundY = _footHit.point.y;
           } else {
@@ -1906,8 +1913,8 @@ export class GaitController {
       hipPos,
       foot.targetPos,
       _poleHint,
-      DEFAULT_ANTHROPOMETRY.thighLen,
-      DEFAULT_ANTHROPOMETRY.shinLen,
+      this.anthropometry.thighLen,
+      this.anthropometry.shinLen,
       foot.kneeTarget,
       foot.targetPos,
       0.992, KNEE_LIMITS, foot.prevKneePos
