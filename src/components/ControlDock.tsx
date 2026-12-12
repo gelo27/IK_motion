@@ -123,6 +123,29 @@ export function ControlDock({
               </div>
             </div>
 
+            <div className="mb-3 pb-3 border-b border-slate-700/60">
+              <div className="text-xs font-semibold text-slate-300 mb-2">Пропорції персонажа</div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {([
+                  ['characterHeight', 'Зріст', 1.4, 2.2, 0.01, 1.8],
+                  ['legRatio', 'Довжина ніг', 0.8, 1.2, 0.01, 1],
+                  ['armRatio', 'Довжина рук', 0.75, 1.25, 0.01, 1],
+                ] as const).map(([key, label, min, max, step, fallback]) => (
+                  <label key={key} className="block text-xs">
+                    <div className="flex justify-between mb-1">
+                      <span className="text-slate-300">{label}</span>
+                      <span className="text-sky-300 font-mono-tabular">{Math.round((params[key] ?? fallback) * 100)}{key === 'characterHeight' ? ' см' : '%'}</span>
+                    </div>
+                    <input type="range" min={min} max={max} step={step} value={params[key] ?? fallback}
+                      onChange={(e) => onUpdateParams({ [key]: Number(e.target.value) })}
+                      className="w-full h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+                  </label>
+                ))}
+                <button type="button" onClick={() => onUpdateParams({characterHeight: 1.8, legRatio: 1, armRatio: 1})}
+                  className="text-xs text-slate-300 border border-slate-700 rounded-lg px-2 py-1">Скинути пропорції</button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-3 text-xs">
               <label className="block">
                 <div className="flex justify-between mb-1">
