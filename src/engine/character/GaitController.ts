@@ -18,8 +18,6 @@ export interface FootGaitState {
   plantedPos: THREE.Vector3;
   plantedNormal: THREE.Vector3;
   swingStartPos: THREE.Vector3;
-  swingGoal: THREE.Vector3;
-  swingGoalValid: boolean;
   targetPos: THREE.Vector3;
   prevTargetPos: THREE.Vector3;
   prevKneePos: THREE.Vector3;
@@ -268,8 +266,6 @@ function makeFootState(side: -1 | 1): FootGaitState {
     side,
     plantedPos: new THREE.Vector3(side * DEFAULT_ANTHROPOMETRY.hipHalfWidth, DEFAULT_ANTHROPOMETRY.footSoleOffset, 0),
     plantedNormal: new THREE.Vector3(0, 1, 0),
-    swingGoal: new THREE.Vector3(),
-    swingGoalValid: false,
     swingStartPos: new THREE.Vector3(side * DEFAULT_ANTHROPOMETRY.hipHalfWidth, DEFAULT_ANTHROPOMETRY.footSoleOffset, 0),
     targetPos: new THREE.Vector3(side * DEFAULT_ANTHROPOMETRY.hipHalfWidth, DEFAULT_ANTHROPOMETRY.footSoleOffset, 0),
     prevTargetPos: new THREE.Vector3(side * DEFAULT_ANTHROPOMETRY.hipHalfWidth, DEFAULT_ANTHROPOMETRY.footSoleOffset, 0),
@@ -403,7 +399,6 @@ export class GaitController {
     this.left.kneeTarget.copy(lKneePos);
     this.left.isSwing = false;
     this.left.wasSwing = false;
-    this.left.swingGoalValid = false;
     this.left.locked = true;
     this.left.pitch = 0;
     this.left.yawInitialized = false;
@@ -421,7 +416,6 @@ export class GaitController {
     this.right.kneeTarget.copy(rKneePos);
     this.right.isSwing = false;
     this.right.wasSwing = false;
-    this.right.swingGoalValid = false;
     this.right.locked = true;
     this.right.pitch = 0;
     this.right.yawInitialized = false;
@@ -1643,7 +1637,6 @@ export class GaitController {
     } else if (isSwing) {
       if (!foot.wasSwing) {
         foot.swingStartPos.copy(foot.plantedPos);
-        foot.swingGoalValid = false;
         foot.wasSwing = true;
         foot.locked = false;
       }
@@ -1755,7 +1748,6 @@ export class GaitController {
       // STANCE PHASE
       if (foot.wasSwing) {
         foot.wasSwing = false;
-        foot.swingGoalValid = false;
         _rayOrigin.set(foot.targetPos.x, Math.max(hipPos.y + 0.70, pelvisPos.y + 0.65), foot.targetPos.z);
         const hasPlantHit = world.raycast(_rayOrigin, _rayDown, 3.0, _footHit);
         if (hasPlantHit) {
