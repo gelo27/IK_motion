@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { solveTwoBoneIK, KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
-import { dampValue } from '../math/spring';
+import { dampValue, dampAngle } from '../math/spring';
 import type { CollisionWorld } from '../world/CollisionWorld';
 import type { CharacterLocomotionState, RaycastHit, SimulationParams } from '../types';
 import { DEFAULT_ANTHROPOMETRY, type TerrainProbeResult } from './BiomechanicsConfig';
@@ -28,6 +28,9 @@ export interface FootGaitState {
   kneeVel: THREE.Vector3;
   pitch: number;
   roll: number;
+  yaw: number;
+  yawInitialized: boolean;
+  pivotPitch: number;
   isSwing: boolean;
   wasSwing: boolean;
   locked: boolean;
@@ -276,6 +279,9 @@ function makeFootState(side: -1 | 1): FootGaitState {
     kneeVel: new THREE.Vector3(),
     pitch: 0,
     roll: 0,
+    yaw: 0,
+    yawInitialized: false,
+    pivotPitch: 0,
     isSwing: false,
     wasSwing: false,
     locked: true,
@@ -400,6 +406,8 @@ export class GaitController {
     this.left.swingGoalValid = false;
     this.left.locked = true;
     this.left.pitch = 0;
+    this.left.yawInitialized = false;
+    this.left.pivotPitch = 0;
     this.left.roll = 0;
     this.left.supportGroundY = footFloorY;
     this.left.isSupported = true;
@@ -416,6 +424,8 @@ export class GaitController {
     this.right.swingGoalValid = false;
     this.right.locked = true;
     this.right.pitch = 0;
+    this.right.yawInitialized = false;
+    this.right.pivotPitch = 0;
     this.right.roll = 0;
     this.right.supportGroundY = footFloorY;
     this.right.isSupported = true;
@@ -1515,6 +1525,8 @@ export class GaitController {
       this.right.locked = true;
       this.left.plantedNormal.set(0, 1, 0);
       this.right.plantedNormal.set(0, 1, 0);
+      this.left.yawInitialized = false;
+      this.right.yawInitialized = false;
     }
 
     this.output.locomotionState = 'climb';
@@ -1558,6 +1570,12 @@ export class GaitController {
     const p = (this.cycle + phaseOffset) % 1.0;
     const isSwing = this.strideWeight > 0.18 && p >= stanceRatio && grounded;
     foot.isSwing = isSwing;
+    const bodyYaw = Math.atan2(fwd.x, fwd.z);
+    if (!foot.yawInitialized) { foot.yaw = bodyYaw; foot.yawInitialized = true; }
+    if (!grounded || isSwing || !params.ikFootLock || !foot.locked) {
+      foot.yaw = dampAngle(foot.yaw, bodyYaw, 18, dt);
+    }
+    let pivotPitch = 0;
 
     // 1. Foot pitch & roll adaptation (Heel-strike -> Flat-foot / Slope-normal -> Toe-off)
     let targetPitch = 0;
@@ -1579,8 +1597,9 @@ export class GaitController {
         targetPitch = swT < 0.35 ? -0.26 * (1 - swT / 0.35) : 0.24 * ((swT - 0.35) / 0.65);
       }
     } else {
-      const normalPitch = Math.atan2(foot.plantedNormal.dot(fwd), foot.plantedNormal.y);
-      const normalRoll = Math.atan2(-foot.plantedNormal.dot(right), foot.plantedNormal.y);
+      const sy = Math.sin(foot.yaw), cy = Math.cos(foot.yaw);
+      const normalPitch = Math.atan2(foot.plantedNormal.x * sy + foot.plantedNormal.z * cy, foot.plantedNormal.y);
+      const normalRoll = Math.atan2(-foot.plantedNormal.x * cy + foot.plantedNormal.z * sy, foot.plantedNormal.y);
       targetRoll = THREE.MathUtils.clamp(normalRoll, -0.35, 0.35);
 
       if (this.strideWeight > 0.18 && !terrain.isStairAscent) {
@@ -1588,12 +1607,14 @@ export class GaitController {
         let phasePitch = 0;
         if (stT < 0.18) phasePitch = 0.20 * (1 - stT / 0.18);
         else if (stT > 0.72) phasePitch = -0.30 * ((stT - 0.72) / 0.28);
+        pivotPitch = phasePitch;
         targetPitch = THREE.MathUtils.clamp(normalPitch + phasePitch, -0.55, 0.55);
       } else {
         targetPitch = THREE.MathUtils.clamp(normalPitch, -0.52, 0.52);
       }
     }
 
+    foot.pivotPitch = dampValue(foot.pivotPitch, pivotPitch, 16, dt);
     foot.pitch = dampValue(foot.pitch, targetPitch, 16, dt);
     foot.roll = dampValue(foot.roll, targetRoll, 16, dt);
 
