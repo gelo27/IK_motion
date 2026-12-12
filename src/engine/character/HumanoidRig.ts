@@ -1,3 +1,4 @@
+import type { SimulationParams } from '../types';
 import * as THREE from 'three';
 import type { FootGaitState, GaitController } from './GaitController';
 import type { RagdollPhysics } from './RagdollPhysics';
@@ -35,6 +36,11 @@ function createRadialShadowTexture(): THREE.CanvasTexture {
 }
 
 export class HumanoidRig {
+  private gazeYaw = 0;
+  private gazePitch = 0;
+  private gazeInitialized = false;
+  private secondaryRoll = 0;
+  private secondaryVelocity = 0;
   private readonly renderPoints = Array.from({length: 11}, () => new THREE.Vector3());
   public rootGroup = new THREE.Group();
   public debugGroup = new THREE.Group();
@@ -380,7 +386,7 @@ export class HumanoidRig {
     }
   }
 
-  public sync(ragdoll: RagdollPhysics, gait: GaitController, showIkDebug: boolean, alpha = 1): void {
+  public sync(ragdoll: RagdollPhysics, gait: GaitController, showIkDebug: boolean, alpha = 1, params?: SimulationParams, frameDt = 0): void {
     const a = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
     const t = THREE.MathUtils.clamp(alpha, 0, 1);
     for (let i = 0; i < ragdoll.allNodes.length; i++) {
@@ -405,6 +411,31 @@ export class HumanoidRig {
     this.headGroup.position.copy(head);
     _lookTarget.copy(head).add(a.fwd);
     this.headGroup.lookAt(_lookTarget);
+    const dt = THREE.MathUtils.clamp(frameDt, 0, 0.05);
+    if (params?.proceduralLookAt && !ragdoll.ragdollMode) {
+      const speed = Math.hypot(ragdoll.pelvis.vel.x, ragdoll.pelvis.vel.z);
+      const desiredYaw = speed > 0.25 ? Math.atan2(ragdoll.pelvis.vel.x, ragdoll.pelvis.vel.z) : ragdoll.facingYaw;
+      const relative = Math.atan2(Math.sin(desiredYaw - ragdoll.facingYaw), Math.cos(desiredYaw - ragdoll.facingYaw));
+      const targetYaw = ragdoll.facingYaw + THREE.MathUtils.clamp(relative, -0.65, 0.65);
+      const targetPitch = THREE.MathUtils.clamp(ragdoll.pelvis.vel.y * 0.025, -0.22, 0.22);
+      if (!this.gazeInitialized || dt === 0) { this.gazeYaw = targetYaw; this.gazePitch = targetPitch; }
+      this.gazeInitialized = true;
+      const blend = 1 - Math.exp(-12 * dt);
+      this.gazeYaw += Math.atan2(Math.sin(targetYaw - this.gazeYaw), Math.cos(targetYaw - this.gazeYaw)) * blend;
+      this.gazePitch += (targetPitch - this.gazePitch) * blend;
+      this.headGroup.rotation.set(-this.gazePitch, this.gazeYaw, 0, 'YXZ');
+    } else { this.gazeInitialized = false; }
+    if (params?.secondaryMotion && !ragdoll.ragdollMode && dt > 0) {
+      const lateral = ragdoll.pelvis.vel.dot(a.right);
+      const target = THREE.MathUtils.clamp(-lateral * 0.035 - gait.pelvicList * 0.5, -0.12, 0.12);
+      // Exact critically damped spring update, stable across render frame rates.
+      const omega = 12, decay = Math.exp(-omega * dt);
+      const error = this.secondaryRoll - target;
+      const j = this.secondaryVelocity + omega * error;
+      this.secondaryRoll = target + (error + j * dt) * decay;
+      this.secondaryVelocity = (this.secondaryVelocity - omega * j * dt) * decay;
+      this.headGroup.rotateZ(this.secondaryRoll);
+    } else { this.secondaryRoll = 0; this.secondaryVelocity = 0; }
 
     // Legs (notice orientBetween aligns local +Y from pA to pB, so knee->hip keeps top collar at hip)
     this.orientBetween(this.lThigh, lKnee, lHip);
