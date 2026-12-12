@@ -35,6 +35,12 @@ export interface SimulationParams {
   quality: QualityPreset;
   soundEnabled: boolean;
   sweeperEnabled: boolean;
+  advancedBodyIK?: boolean;
+  dynamicWeightTransfer?: boolean;
+  recoverySteps?: boolean;
+  proceduralLookAt?: boolean;
+  secondaryMotion?: boolean;
+  animationLod?: boolean;
 }
 
 export interface HudTelemetry {
