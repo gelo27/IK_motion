@@ -943,7 +943,7 @@ export class GaitController {
     let nextTargetPelvisY = this.smoothFloorY + standingPelvisY + strideBob - effectiveLandingSquash;
     // Limit pelvis height using the actual reach of planted, supported legs.
     // Leave flight, mantling and unsupported feet out of the constraint.
-    if (grounded && params.ikFootLock && this.runBlend < 0.5) {
+    if (grounded && params.ikFootLock && this.runBlend < 0.5 && landingTier === 0 && !terrain.isStairAscent && !(terrain.isSlope && this.smoothSlopeGrade > 0.06)) {
       const maxReach = (DEFAULT_ANTHROPOMETRY.thighLen + DEFAULT_ANTHROPOMETRY.shinLen) * 0.988;
       for (let side = 0; side < 2; side++) {
         const foot = side === 0 ? this.left : this.right;
@@ -954,7 +954,7 @@ export class GaitController {
         const verticalReach = Math.sqrt(Math.max(0, maxReach * maxReach - dx * dx - dz * dz));
         const limit = foot.plantedPos.y + verticalReach - (hip.y - pelvisPos.y);
         // Bound the correction so an unreachable contact cannot collapse the torso.
-        nextTargetPelvisY = Math.min(nextTargetPelvisY, Math.max(limit, this.smoothFloorY + standingPelvisY - 0.18));
+        nextTargetPelvisY = Math.min(nextTargetPelvisY, Math.max(limit, this.smoothFloorY + standingPelvisY - 0.08));
       }
     }
     this.output.targetPelvisY = nextTargetPelvisY;
