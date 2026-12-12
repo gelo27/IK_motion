@@ -244,36 +244,22 @@ export class SimulationEngine {
 
   public toggleRagdoll(): boolean {
     this.audio.unlock();
-    this.ragdoll.ragdollMode = !this.ragdoll.ragdollMode;
-    this.ragdoll.autoRecoverEligible = false;
-    this.ragdoll.autoRecoverTimer = 0;
     if (this.ragdoll.ragdollMode) {
-      const horizSpeedSq =
-        this.ragdoll.pelvis.vel.x * this.ragdoll.pelvis.vel.x +
-        this.ragdoll.pelvis.vel.z * this.ragdoll.pelvis.vel.z;
+      // A manual stand request is queued until the body settles on usable ground.
+      this.ragdoll.autoRecoverEligible = true;
+      this.ragdoll.beginRecovery(this.world);
+    } else {
+      this.ragdoll.ragdollMode = true;
+      this.ragdoll.autoRecoverEligible = false;
+      this.ragdoll.autoRecoverTimer = 0;
+      this.ragdoll.registerImpact(4);
+      const horizSpeedSq = this.ragdoll.pelvis.vel.x ** 2 + this.ragdoll.pelvis.vel.z ** 2;
       if (horizSpeedSq < 0.8) {
         const fwd = this.ragdoll.anchors.fwd;
         const right = this.ragdoll.anchors.right;
-        this.ragdoll.chest.vel.x += fwd.x * 1.4 + right.x * 0.65;
-        this.ragdoll.chest.vel.z += fwd.z * 1.4 + right.z * 0.65;
-        this.ragdoll.head.vel.x += fwd.x * 1.8 + right.x * 0.9;
-        this.ragdoll.head.vel.z += fwd.z * 1.8 + right.z * 0.9;
+        this.ragdoll.chest.vel.addScaledVector(fwd, 1.4).addScaledVector(right, 0.65);
+        this.ragdoll.head.vel.addScaledVector(fwd, 1.8).addScaledVector(right, 0.9);
       }
-    } else {
-      // Smooth progressive recovery into standing balance
-      this.ragdoll.getUpBlend = 0.05;
-      this.ragdoll.pelvis.vel.y += 2.6;
-      this.ragdoll.airTime = 0;
-      this.ragdoll.airFlailIntensity = 0;
-      this.ragdoll.slipOffTimer = 0;
-      this.ragdoll.isJumpAirborne = false;
-      this.ragdoll.stumbleTimer = 0;
-      this.gait.resetAt(
-        this.ragdoll.lFoot.pos,
-        this.ragdoll.rFoot.pos,
-        this.ragdoll.lKnee.pos,
-        this.ragdoll.rKnee.pos
-      );
     }
     this.pushTelemetry(true);
     return this.ragdoll.ragdollMode;
@@ -629,6 +615,7 @@ export class SimulationEngine {
       const triggerImpactRagdoll = extremeDrop || extremeCrashTilt || extremeKnockbackSlam;
 
       if (triggerImpactRagdoll) {
+        this.ragdoll.registerImpact(effectiveImpact);
         this.ragdoll.ragdollMode = true;
         this.ragdoll.grounded = false;
         this.ragdoll.autoRecoverEligible = true;
@@ -842,29 +829,13 @@ export class SimulationEngine {
       this.latestState = gaitOut.locomotionState;
     }
 
-    // Automatic recovery once settled on the ground after an accidental edge fall
-    if (this.ragdoll.ragdollMode && this.ragdoll.autoRecoverEligible) {
-      const nearFloor = this.ragdoll.pelvis.pos.y <= this.ragdoll.groundY + 0.55;
-      const settled = this.ragdoll.pelvis.vel.lengthSq() < 0.70;
-      if (nearFloor && settled) {
-        this.ragdoll.autoRecoverTimer += dt;
-        if (this.ragdoll.autoRecoverTimer >= 1.65) {
-          this.ragdoll.ragdollMode = false;
-          this.ragdoll.autoRecoverEligible = false;
-          this.ragdoll.autoRecoverTimer = 0;
-          this.ragdoll.getUpBlend = 0.08;
-          this.ragdoll.pelvis.vel.y += 2.5;
-          this.gait.resetAt(
-            this.ragdoll.lFoot.pos,
-            this.ragdoll.rFoot.pos,
-            this.ragdoll.lKnee.pos,
-            this.ragdoll.rKnee.pos
-          );
-        }
-      } else {
-        this.ragdoll.autoRecoverTimer = 0;
-      }
+    // Recovery remains in physical ragdoll until the staged rise completes.
+    if (this.ragdoll.ragdollMode && this.ragdoll.autoRecoverEligible && this.ragdoll.recoveryPhase === 0) {
+      const settled = this.ragdoll.pelvis.vel.lengthSq() < 0.70 && this.ragdoll.chest.vel.lengthSq() < 1.2;
+      this.ragdoll.autoRecoverTimer = settled ? this.ragdoll.autoRecoverTimer + dt : 0;
+      if (this.ragdoll.autoRecoverTimer >= 0.65) this.ragdoll.beginRecovery(this.world);
     }
+    if (this.ragdoll.recoveryPhase > 0) this.latestState = 'getup';
 
     for (const ev of gaitOut.stepEvents) {
       this.audio.playStep(ev.strength, ev.surfaceType);
@@ -920,6 +891,7 @@ export class SimulationEngine {
       );
     }
 
+    const wasRecovering = this.ragdoll.recoveryPhase > 0;
     this.ragdoll.integrateAndSolve(
       dt,
       this.params.gravity,
@@ -933,6 +905,15 @@ export class SimulationEngine {
       this.gait.right.isSwing || gaitOut.mantleActive
     );
 
+    if (wasRecovering && !this.ragdoll.ragdollMode) {
+      this.ragdoll.grounded = true;
+      this.ragdoll.airTime = 0;
+      this.ragdoll.airFlailIntensity = 0;
+      this.ragdoll.slipOffTimer = 0;
+      this.ragdoll.isJumpAirborne = false;
+      this.ragdoll.stumbleTimer = 0;
+      this.gait.resetAt(this.ragdoll.lFoot.pos, this.ragdoll.rFoot.pos, this.ragdoll.lKnee.pos, this.ragdoll.rKnee.pos);
+    }
     this.stepDynamicProps(dt, nowMs);
   }
 
@@ -957,6 +938,7 @@ export class SimulationEngine {
           _tangent.set(-_armDir.z, 0, _armDir.x).multiplyScalar(proj * 2.2);
           n.vel.addScaledVector(_v2, 4.6).addScaledVector(_tangent, 0.85);
           this.ragdoll.hitStun = 0.65;
+          this.ragdoll.registerImpact(Math.hypot(4.6, proj * 2.2 * 0.85), n === this.ragdoll.head);
           this.camShakeTrauma = Math.min(0.45, this.camShakeTrauma + 0.22);
           if (nowMs - this.ragdoll.lastImpactTime > 140) {
             this.audio.playImpact(1.4);
@@ -1024,6 +1006,7 @@ export class SimulationEngine {
               this.ragdoll.pelvis.vel.addScaledVector(_v1, relV * 0.45);
             }
             if (relV > 2.0) {
+              this.ragdoll.registerImpact(relV, n === this.ragdoll.head);
               this.ragdoll.hitStun = Math.max(this.ragdoll.hitStun, Math.min(1.0, relV * 0.085));
               this.camShakeTrauma = Math.min(0.45, this.camShakeTrauma + relV * 0.025);
             }
