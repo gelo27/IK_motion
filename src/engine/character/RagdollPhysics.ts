@@ -8,6 +8,7 @@ import type { GaitFrameOutput } from './GaitController';
 export interface PhysicsNode {
   pos: THREE.Vector3;
   prevPos: THREE.Vector3;
+  renderPrevPos: THREE.Vector3;
   vel: THREE.Vector3;
   r: number;
   mass: number;
@@ -27,6 +28,7 @@ function makeNode(x: number, y: number, z: number, r: number, mass: number): Phy
   return {
     pos: new THREE.Vector3(x, y, z),
     prevPos: new THREE.Vector3(x, y, z),
+    renderPrevPos: new THREE.Vector3(x, y, z),
     vel: new THREE.Vector3(),
     r,
     mass,
@@ -194,6 +196,7 @@ export class RagdollPhysics {
     for (let i = 0; i < this.allNodes.length; i++) {
       this.allNodes[i].vel.set(0, 0, 0);
       this.allNodes[i].prevPos.copy(this.allNodes[i].pos);
+      this.allNodes[i].renderPrevPos.copy(this.allNodes[i].pos);
     }
     this.updateAnchors(0, 0, 0);
   }
@@ -218,6 +221,10 @@ export class RagdollPhysics {
     if (rightSwingStart) {
       rightSwingStart.sub(this.pelvis.pos).applyQuaternion(_footPivotQ).add(this.pelvis.pos);
     }
+  }
+
+  public captureRenderPose(): void {
+    for (const node of this.allNodes) node.renderPrevPos.copy(node.pos);
   }
 
   public applyActiveLocomotionForces(
