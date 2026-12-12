@@ -27,6 +27,9 @@ export type TeleportId =
   | 'ceiling';
 
 export interface SimulationParams {
+  characterHeight?: number;
+  legRatio?: number;
+  armRatio?: number;
   walkSpeed: number;
   stepHeight: number;
   stiffness: number;
