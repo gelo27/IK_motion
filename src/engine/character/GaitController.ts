@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { solveTwoBoneIK } from '../math/ikSolver';
+import { solveTwoBoneIK, KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
 import { dampValue } from '../math/spring';
 import type { CollisionWorld } from '../world/CollisionWorld';
 import type { CharacterLocomotionState, RaycastHit, SimulationParams } from '../types';
@@ -18,6 +18,9 @@ export interface FootGaitState {
   plantedPos: THREE.Vector3;
   plantedNormal: THREE.Vector3;
   swingStartPos: THREE.Vector3;
+  swingGoal: THREE.Vector3;
+  swingGoalNormal: THREE.Vector3;
+  swingGoalValid: boolean;
   targetPos: THREE.Vector3;
   prevTargetPos: THREE.Vector3;
   prevKneePos: THREE.Vector3;
@@ -263,6 +266,9 @@ function makeFootState(side: -1 | 1): FootGaitState {
     side,
     plantedPos: new THREE.Vector3(side * DEFAULT_ANTHROPOMETRY.hipHalfWidth, DEFAULT_ANTHROPOMETRY.footSoleOffset, 0),
     plantedNormal: new THREE.Vector3(0, 1, 0),
+    swingGoal: new THREE.Vector3(),
+    swingGoalNormal: new THREE.Vector3(0, 1, 0),
+    swingGoalValid: false,
     swingStartPos: new THREE.Vector3(side * DEFAULT_ANTHROPOMETRY.hipHalfWidth, DEFAULT_ANTHROPOMETRY.footSoleOffset, 0),
     targetPos: new THREE.Vector3(side * DEFAULT_ANTHROPOMETRY.hipHalfWidth, DEFAULT_ANTHROPOMETRY.footSoleOffset, 0),
     prevTargetPos: new THREE.Vector3(side * DEFAULT_ANTHROPOMETRY.hipHalfWidth, DEFAULT_ANTHROPOMETRY.footSoleOffset, 0),
@@ -830,7 +836,8 @@ export class GaitController {
           DEFAULT_ANTHROPOMETRY.thighLen,
           DEFAULT_ANTHROPOMETRY.shinLen,
           danglingFoot.kneeTarget,
-          danglingFoot.targetPos
+          danglingFoot.targetPos,
+          0.992, KNEE_LIMITS, danglingFoot.prevKneePos
         );
 
         let voidX = danglingFoot.targetPos.x - supFoot.plantedPos.x;
@@ -1139,7 +1146,7 @@ export class GaitController {
             DEFAULT_ANTHROPOMETRY.forearmLen,
             _landingElbowGoal,
             _clampedHand,
-            0.96
+            0.96, ELBOW_LIMITS
           );
           outElbow.lerp(_landingElbowGoal, braceWeight);
           outHand.lerp(_clampedHand, braceWeight);
@@ -1272,7 +1279,7 @@ export class GaitController {
       DEFAULT_ANTHROPOMETRY.forearmLen,
       _wallElbowGoal,
       _clampedHand,
-      0.95
+      0.95, ELBOW_LIMITS
     );
 
     outElbow.lerp(_wallElbowGoal, blend);
@@ -1404,7 +1411,7 @@ export class GaitController {
         DEFAULT_ANTHROPOMETRY.forearmLen,
         outElbow,
         outHand,
-        0.96
+        0.96, ELBOW_LIMITS
       );
     };
 
@@ -1478,7 +1485,8 @@ export class GaitController {
         DEFAULT_ANTHROPOMETRY.thighLen,
         DEFAULT_ANTHROPOMETRY.shinLen,
         foot.kneeTarget,
-        foot.targetPos
+        foot.targetPos,
+        0.992, KNEE_LIMITS, foot.prevKneePos
       );
 
       const invDt = 1 / Math.max(1e-4, dt);
@@ -1608,6 +1616,7 @@ export class GaitController {
     } else if (isSwing) {
       if (!foot.wasSwing) {
         foot.swingStartPos.copy(foot.plantedPos);
+        foot.swingGoalValid = false;
         foot.wasSwing = true;
         foot.locked = false;
       }
@@ -1622,6 +1631,12 @@ export class GaitController {
         .addScaledVector(_moveNorm, landDist)
         .addScaledVector(right, latFlare);
 
+      // Predict a stable touchdown rather than chasing the hip every substep.
+      if (foot.swingGoalValid) {
+        _sampleXZ.copy(foot.swingGoal);
+      } else {
+        _sampleXZ.addScaledVector(_moveNorm, horizSpeed * 0.10);
+      }
       _rayOrigin.set(_sampleXZ.x, Math.max(hipPos.y + 0.75, pelvisPos.y + 0.70), _sampleXZ.z);
       const landHit = world.raycast(_rayOrigin, _rayDown, 3.2, _footHit);
       let hasLandHit = landHit !== null;
@@ -1629,7 +1644,7 @@ export class GaitController {
       let landNormalY = hasLandHit ? _footHit.normal.y : 1;
 
       // On stair ascent, if primary land point is still on the old tread, check 0.14m further onto the next tread
-      if (terrain.isStairAscent && landY <= foot.swingStartPos.y - DEFAULT_ANTHROPOMETRY.footSoleOffset + 0.04) {
+      if (!foot.swingGoalValid && terrain.isStairAscent && landY <= foot.swingStartPos.y - DEFAULT_ANTHROPOMETRY.footSoleOffset + 0.04) {
         _altSampleXZ.copy(_sampleXZ).addScaledVector(_moveNorm, 0.14);
         _rayOrigin.set(_altSampleXZ.x, Math.max(hipPos.y + 0.80, pelvisPos.y + 0.75), _altSampleXZ.z);
         if (world.raycast(_rayOrigin, _rayDown, 3.2, _altFootHit)) {
@@ -1645,6 +1660,11 @@ export class GaitController {
         }
       }
 
+      if (hasLandHit && !foot.swingGoalValid) {
+        foot.swingGoal.set(_sampleXZ.x, landY, _sampleXZ.z);
+        foot.swingGoalNormal.copy(_footHit.normal);
+        foot.swingGoalValid = true;
+      }
       const deltaY = landY + DEFAULT_ANTHROPOMETRY.footSoleOffset - foot.swingStartPos.y;
       const isClimbingStep = deltaY > 0.055;
       const isDescendingStep = deltaY < -0.055;
@@ -1672,6 +1692,9 @@ export class GaitController {
       const baseLift = params.stepHeight * speedStepScale * this.strideWeight;
       const endY = landY + DEFAULT_ANTHROPOMETRY.footSoleOffset;
 
+      // One shared under-foot probe for clearance and support.
+      _rayOrigin.set(tx, Math.max(hipPos.y + 0.75, pelvisPos.y + 0.70), tz);
+      const curUnderHit = world.raycast(_rayOrigin, _rayDown, 3.2, _edgeHit);
       let ty: number;
       if (isClimbingStep || terrain.isStairAscent) {
         const stairTargetY = terrain.aheadY + DEFAULT_ANTHROPOMETRY.footSoleOffset;
@@ -1697,18 +1720,14 @@ export class GaitController {
         }
       } else {
         // Level or smooth slope: raycast directly beneath current (tx, tz) so swing foot NEVER clips into ramps!
-        _rayOrigin.set(tx, Math.max(hipPos.y + 0.75, pelvisPos.y + 0.70), tz);
-        const hasUnderHit = world.raycast(_rayOrigin, _rayDown, 3.2, _edgeHit);
-        const surfaceUnderY = hasUnderHit ? _edgeHit.point.y + DEFAULT_ANTHROPOMETRY.footSoleOffset : terrain.centerY + DEFAULT_ANTHROPOMETRY.footSoleOffset;
+        const surfaceUnderY = curUnderHit ? _edgeHit.point.y + DEFAULT_ANTHROPOMETRY.footSoleOffset : terrain.centerY + DEFAULT_ANTHROPOMETRY.footSoleOffset;
         const baseH = Math.max(THREE.MathUtils.lerp(foot.swingStartPos.y, endY, horizT), surfaceUnderY);
         ty = baseH + Math.sin(swT * Math.PI) * baseLift + flightLift;
       }
 
       foot.targetPos.set(tx, ty, tz);
 
-      // Raycast beneath actual current swing position for real-time edge-support awareness
-      _rayOrigin.set(tx, Math.max(hipPos.y + 0.75, pelvisPos.y + 0.70), tz);
-      const curUnderHit = world.raycast(_rayOrigin, _rayDown, 3.2, _edgeHit);
+      // Reuse clearance probe for edge-support awareness.
       foot.supportGroundY = curUnderHit ? _edgeHit.point.y : -10;
 
       if (swT > 0.92) {
@@ -1719,6 +1738,8 @@ export class GaitController {
       // STANCE PHASE
       if (foot.wasSwing) {
         foot.wasSwing = false;
+        if (foot.swingGoalValid) { foot.targetPos.x = foot.swingGoal.x; foot.targetPos.z = foot.swingGoal.z; }
+        foot.swingGoalValid = false;
         _rayOrigin.set(foot.targetPos.x, Math.max(hipPos.y + 0.70, pelvisPos.y + 0.65), foot.targetPos.z);
         const hasPlantHit = world.raycast(_rayOrigin, _rayDown, 3.0, _footHit);
         if (hasPlantHit) {
@@ -1832,7 +1853,8 @@ export class GaitController {
       DEFAULT_ANTHROPOMETRY.thighLen,
       DEFAULT_ANTHROPOMETRY.shinLen,
       foot.kneeTarget,
-      foot.targetPos
+      foot.targetPos,
+      0.992, KNEE_LIMITS, foot.prevKneePos
     );
 
     // 5. Finite-difference velocity matching (Zero-GC)
