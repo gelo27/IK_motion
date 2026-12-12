@@ -398,7 +398,8 @@ export class SimulationEngine {
       this.lastTimeMs = now;
       const frameDt = Math.min(0.05, Math.max(0.001, rawDt));
 
-      this.fpsAccum += frameDt;
+      // Measure real elapsed wall time, not the capped physics timestep.
+      this.fpsAccum += Math.max(0, rawDt);
       this.fpsFrames += 1;
       if (this.fpsAccum >= 0.4) {
         this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
