@@ -1,3 +1,4 @@
+import { createAnthropometry } from './character/BiomechanicsConfig';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ProceduralAudio } from './audio/ProceduralAudio';
@@ -212,6 +213,17 @@ export class SimulationEngine {
   public updateParams(next: Partial<SimulationParams>): void {
     const prevQuality = this.params.quality;
     Object.assign(this.params, next);
+    if (next.characterHeight !== undefined || next.legRatio !== undefined || next.armRatio !== undefined) {
+      const p = createAnthropometry(this.params.characterHeight, this.params.legRatio, this.params.armRatio);
+      const x = this.ragdoll.pelvis.pos.x, z = this.ragdoll.pelvis.pos.z;
+      const y = this.ragdoll.groundY, yaw = this.ragdoll.facingYaw;
+      this.ragdoll.anthropometry = p;
+      this.gait.anthropometry = p;
+      this.ragdoll.resetAt(x, y, z, yaw);
+      this.gait.resetAt(this.ragdoll.lFoot.pos, this.ragdoll.rFoot.pos, this.ragdoll.lKnee.pos, this.ragdoll.rKnee.pos);
+      this.accumulator = 0;
+      this.rig.sync(this.ragdoll, this.gait, this.params.showIkDebug);
+    }
     this.audio.enabled = this.params.soundEnabled;
     this.arena.sweeperGroup.visible = this.params.sweeperEnabled;
     if (next.quality && next.quality !== prevQuality) {
