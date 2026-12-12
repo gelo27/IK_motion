@@ -19,7 +19,6 @@ export interface FootGaitState {
   plantedNormal: THREE.Vector3;
   swingStartPos: THREE.Vector3;
   swingGoal: THREE.Vector3;
-  swingGoalNormal: THREE.Vector3;
   swingGoalValid: boolean;
   targetPos: THREE.Vector3;
   prevTargetPos: THREE.Vector3;
@@ -267,7 +266,6 @@ function makeFootState(side: -1 | 1): FootGaitState {
     plantedPos: new THREE.Vector3(side * DEFAULT_ANTHROPOMETRY.hipHalfWidth, DEFAULT_ANTHROPOMETRY.footSoleOffset, 0),
     plantedNormal: new THREE.Vector3(0, 1, 0),
     swingGoal: new THREE.Vector3(),
-    swingGoalNormal: new THREE.Vector3(0, 1, 0),
     swingGoalValid: false,
     swingStartPos: new THREE.Vector3(side * DEFAULT_ANTHROPOMETRY.hipHalfWidth, DEFAULT_ANTHROPOMETRY.footSoleOffset, 0),
     targetPos: new THREE.Vector3(side * DEFAULT_ANTHROPOMETRY.hipHalfWidth, DEFAULT_ANTHROPOMETRY.footSoleOffset, 0),
@@ -399,6 +397,7 @@ export class GaitController {
     this.left.kneeTarget.copy(lKneePos);
     this.left.isSwing = false;
     this.left.wasSwing = false;
+    this.left.swingGoalValid = false;
     this.left.locked = true;
     this.left.pitch = 0;
     this.left.roll = 0;
@@ -414,6 +413,7 @@ export class GaitController {
     this.right.kneeTarget.copy(rKneePos);
     this.right.isSwing = false;
     this.right.wasSwing = false;
+    this.right.swingGoalValid = false;
     this.right.locked = true;
     this.right.pitch = 0;
     this.right.roll = 0;
@@ -653,7 +653,12 @@ export class GaitController {
 
     const landingCurve = evaluateLandingCurve(landingTier, landingProgress);
     const activeLandBrace = landingTier >= 2 && landingProgress < 0.56 && !isStumbling && horizSpeed < 1.1;
-    const targetStrideW = (moveMag > 0.08 || isStumbling) && !activeLandBrace ? 1.0 : 0.0;
+    // Step in place when yaw has displaced the hips relative to planted feet.
+    const turnInPlace = grounded && !ragdollMode && horizSpeed < 0.35 &&
+      (Math.abs(turnRate) > 0.45 ||
+       Math.max(Math.hypot(lHip.x - this.left.plantedPos.x, lHip.z - this.left.plantedPos.z),
+                Math.hypot(rHip.x - this.right.plantedPos.x, rHip.z - this.right.plantedPos.z)) > 0.16);
+    const targetStrideW = (moveMag > 0.08 || isStumbling || turnInPlace) && !activeLandBrace ? 1.0 : 0.0;
     this.strideWeight = dampValue(this.strideWeight, targetStrideW, isStumbling ? 14 : 8.5, dt);
 
     // Smooth biomechanical Walk -> Run transition (subdued on stairs & steep climbs for clean footwork)
@@ -662,7 +667,7 @@ export class GaitController {
     const climbDamp = terrain.isStairAscent || terrain.isStairDescent ? 0.18 : terrain.isSlope ? 0.45 : 1.0;
     this.runBlend = dampValue(this.runBlend, targetRunBlend * climbDamp, 8, dt);
 
-    const stanceRatio = THREE.MathUtils.lerp(0.58, 0.40, this.runBlend);
+    const stanceRatio = turnInPlace ? 0.65 : THREE.MathUtils.lerp(0.58, 0.40, this.runBlend);
 
     // Stride sizing
     const gradeMag = Math.abs(this.smoothSlopeGrade);
@@ -674,11 +679,12 @@ export class GaitController {
           : 1.0;
 
     let strideHalf = Math.min(0.35, 0.10 + horizSpeed * 0.095) * this.strideWeight * slopeStrideScale;
+    if (turnInPlace && !isStumbling) strideHalf = 0;
     if (terrain.isStairAscent) {
       strideHalf = Math.max(strideHalf, 0.25 * this.strideWeight);
     }
     const exactFreq = (horizSpeed * stanceRatio) / Math.max(0.32, 2.0 * strideHalf);
-    const cycleFreq = isStumbling
+    const cycleFreq = turnInPlace && !isStumbling ? 1.65 : isStumbling
       ? Math.max(2.0, exactFreq)
       : terrain.isStairAscent
         ? THREE.MathUtils.clamp(exactFreq * 1.15, 1.35, 2.35)
@@ -1662,7 +1668,6 @@ export class GaitController {
 
       if (hasLandHit && !foot.swingGoalValid) {
         foot.swingGoal.set(_sampleXZ.x, landY, _sampleXZ.z);
-        foot.swingGoalNormal.copy(_footHit.normal);
         foot.swingGoalValid = true;
       }
       const deltaY = landY + DEFAULT_ANTHROPOMETRY.footSoleOffset - foot.swingStartPos.y;
