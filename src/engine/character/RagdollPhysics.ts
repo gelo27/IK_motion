@@ -233,7 +233,11 @@ export class RagdollPhysics {
   private recoveryFloor = 0;
   public recoveryPhase = 0;
   private recoveryElapsed = 0;
-  private recoveryGravity = 18;
+  private readonly recoveryStart = Array.from({length: 11}, () => new THREE.Vector3());
+  private readonly recoveryPose = Array.from({length: 11}, () => new THREE.Vector3());
+  private readonly recoveryCheck = new THREE.Vector3();
+  private readonly recoveryRoot = new THREE.Vector3();
+  private readonly recoveryPole = new THREE.Vector3();
   private recoveryFacing = 0;
   private recoveryProne = false;
 
@@ -262,6 +266,10 @@ export class RagdollPhysics {
     this.recoveryFacing = this.reactionAxis.lengthSq() > 0.04
       ? Math.atan2(this.reactionAxis.x, this.reactionAxis.z) + (this.recoveryProne ? 0 : Math.PI)
       : this.facingYaw;
+    for (let i=0;i<this.allNodes.length;i++) this.recoveryStart[i].copy(this.allNodes[i].pos);
+    // Choose a heading from the actual side of the torso to avoid crossing limbs.
+    if (Math.hypot(a.right.x,a.right.z) > 0.35) this.recoveryFacing = Math.atan2(-a.right.z,a.right.x);
+    if (!this.recoveryPoseClear(world)) return false;
     this.recoveryPhase = 0.001;
     this.recoveryElapsed = 0;
     this.autoRecoverEligible = true;
@@ -312,52 +320,104 @@ export class RagdollPhysics {
     }
   }
 
-  private applyRecovery(dt: number, world: CollisionWorld): void {
-    const p = this.anthropometry;
-    const forward = this.reactionAxis.set(Math.sin(this.recoveryFacing), 0, Math.cos(this.recoveryFacing));
-    const right = this.reactionUp.set(forward.z,0,-forward.x);
-    // Do not rise into an overhead collider.
-    this.reactionTarget.copy(this.recoveryOrigin).addScaledVector(_upAxis, 0.35);
-    const ceiling = world.raycast(this.reactionTarget, _upAxis, p.standingPelvisHeight + p.spineLen + p.neckLen, this.recoveryHit);
-    if (ceiling && ceiling.normal.y < -0.4) { this.recoveryPhase = 0; return; }
-    this.recoveryElapsed += dt;
-    this.recoveryPhase = Math.min(1.8, this.recoveryPhase + dt * Math.max(0.45, this.muscleTone));
-    const t = this.recoveryPhase;
-    const rise = THREE.MathUtils.smoothstep(t, 0.50, 1.65);
-    const gather = THREE.MathUtils.smoothstep(t, 0, 0.55);
-    const height = THREE.MathUtils.lerp(0.32, p.standingPelvisHeight, rise);
-    // Recovery motors need gravity compensation just like the active gait motors.
-    for (const node of this.allNodes) node.vel.y += this.recoveryGravity * dt;
-    this.reactionVelocity.set(0,0,0);
-    const drive = (node: PhysicsNode, x: number, y: number, z: number, gain: number) => {
-      this.reactionTarget.copy(this.recoveryOrigin).addScaledVector(right,x).addScaledVector(forward,z);
-      this.reactionTarget.y += y;
-      applySpringForce(node.pos,node.vel,this.reactionTarget,this.reactionVelocity,gain,18,dt);
-    };
-    drive(this.pelvis,0,height,0,240);
-    drive(this.chest,0,height + p.spineLen * (0.45 + 0.55 * rise), (this.recoveryProne ? 1 : -1) * 0.18 * (1-rise),100);
-    drive(this.head,0,height + (p.spineLen+p.neckLen)*(0.55+0.45*rise),0.18*(1-rise),80);
-    for (let side=-1;side<=1;side+=2) {
-      const foot=side<0?this.lFoot:this.rFoot;
-      const knee=side<0?this.lKnee:this.rKnee;
-      const hand=side<0?this.lHand:this.rHand;
-      drive(foot,side*p.hipHalfWidth,p.footSoleOffset,-0.12*(1-rise),200*gather);
-      drive(knee,side*p.hipHalfWidth,THREE.MathUtils.lerp(0.20,p.footSoleOffset+p.shinLen,rise),0.23*(1-rise)+0.025,180*gather);
-      drive(hand,side*p.shoulderHalfWidth*1.25,THREE.MathUtils.lerp(hand.r,height+p.spineLen-p.upperArmLen-p.forearmLen,rise),0.30*(1-rise),80*gather);
+  /** Build a coherent anatomical pose using fixed foot contacts and two-bone IK.
+   * The recovery pose is driven kinematically; passive ragdoll constraints must
+   * not fight its motors. World collisions and impact interruption remain active.
+   */
+  private buildRecoveryPose(height: number, lean: number, handSupport: number, footOffset: number): void {
+    const p=this.anthropometry, pose=this.recoveryPose;
+    const f=this.reactionAxis.set(Math.sin(this.recoveryFacing),0,Math.cos(this.recoveryFacing));
+    const r=this.reactionUp.set(f.z,0,-f.x);
+    const h=p.footSoleOffset/0.08;
+    const standing=Math.min(p.standingPelvisHeight, p.footSoleOffset+(p.thighLen+p.shinLen)*0.984);
+    const hipY=THREE.MathUtils.lerp(Math.max(0.30*h,p.footSoleOffset+(p.thighLen+p.shinLen)*0.36),standing,height);
+    pose[0].copy(this.recoveryOrigin).addScaledVector(f,-0.16*h*(1-height));
+    pose[0].y+=hipY;
+    pose[1].copy(pose[0]).addScaledVector(f,Math.sin(lean)*p.spineLen);
+    pose[1].y+=Math.cos(lean)*p.spineLen;
+    pose[2].copy(pose[1]).addScaledVector(f,Math.sin(lean*0.55)*p.neckLen);
+    pose[2].y+=Math.cos(lean*0.55)*p.neckLen;
+    for(let side=-1;side<=1;side+=2){
+      const knee=side<0?3:5, foot=knee+1, elbow=side<0?7:9, hand=elbow+1;
+      this.recoveryRoot.copy(pose[0]).addScaledVector(r,side*p.hipHalfWidth);
+      pose[foot].copy(this.recoveryOrigin).addScaledVector(r,side*p.hipHalfWidth)
+        .addScaledVector(f,footOffset*h*(1-height));
+      pose[foot].y+=p.footSoleOffset;
+      this.recoveryPole.copy(f);
+      solveTwoBoneIK(this.recoveryRoot,pose[foot],this.recoveryPole,p.thighLen,p.shinLen,pose[knee],pose[foot],0.999,KNEE_LIMITS);
+      this.recoveryRoot.copy(pose[1]).addScaledVector(r,side*p.shoulderHalfWidth);
+      this.reactionTarget.copy(this.recoveryRoot).addScaledVector(r,side*0.055*h)
+        .addScaledVector(_upAxis,-(p.upperArmLen+p.forearmLen)*0.96);
+      this.recoveryCheck.copy(this.recoveryOrigin).addScaledVector(r,side*(p.shoulderHalfWidth+0.10*h))
+        .addScaledVector(f,(this.recoveryProne?0.40:-0.25)*h);
+      this.recoveryCheck.y+=this.allNodes[hand].r+0.025*h;
+      pose[hand].copy(this.reactionTarget).lerp(this.recoveryCheck,handSupport);
+      this.recoveryPole.copy(f).negate().addScaledVector(r,side*0.35);
+      solveTwoBoneIK(this.recoveryRoot,pose[hand],this.recoveryPole,p.upperArmLen,p.forearmLen,pose[elbow],pose[hand],0.999,ELBOW_LIMITS);
     }
-    if (t >= 1.8 && (this.pelvis.pos.y > this.recoveryFloor + p.standingPelvisHeight * 0.85 || this.recoveryElapsed >= 4.5)) {
-      // Last-resort handoff on a verified flat floor: reset the trapped pose,
-      // rather than keeping the player locked in recovery forever.
-      if (this.recoveryElapsed >= 4.5) {
-        this.resetAt(this.recoveryOrigin.x, this.recoveryFloor, this.recoveryOrigin.z, this.recoveryFacing);
-        return;
+  }
+
+  private recoveryPoseClear(world: CollisionWorld): boolean {
+    this.buildRecoveryPose(1,0,0,0);
+    // Both feet need usable support, and the destination must fit the entire body.
+    for(const i of [4,6]){
+      this.recoveryCheck.copy(this.recoveryPose[i]).addScaledVector(_upAxis,0.12);
+      const hit=world.raycast(this.recoveryCheck,this.recoveryPole.set(0,-1,0),0.40,this.recoveryHit);
+      if(!hit||hit.normal.y<0.65||Math.abs(hit.point.y-this.recoveryFloor)>0.055) return false;
+    }
+    for(let i=0;i<this.allNodes.length;i++){
+      this.recoveryCheck.copy(this.recoveryPose[i]);
+      world.resolveSphere(this.recoveryCheck,null,this.allNodes[i].r,0,0);
+      if(this.recoveryCheck.distanceToSquared(this.recoveryPose[i])>0.0025) return false;
+    }
+    return true;
+  }
+
+  private applyRecovery(dt: number, world: CollisionWorld): void {
+    this.recoveryElapsed+=dt;
+    this.recoveryPhase=Math.min(2.35,this.recoveryPhase+dt*Math.max(0.65,this.muscleTone));
+    const t=this.recoveryPhase;
+    const smooth=(a:number,b:number)=>THREE.MathUtils.smoothstep(t,a,b);
+    // Back: sit up with rear hand support. Front: push up on hands.
+    const rise=smooth(0.85,2.10);
+    const transfer=smooth(0.55,1.10);
+    const lean=THREE.MathUtils.lerp(this.recoveryProne?1.05:-0.60,0.58,transfer)*(1-rise);
+    const support=1-smooth(0.85,1.55);
+    this.buildRecoveryPose(rise,lean,support,0.10);
+    const blend=smooth(0,0.65);
+    let blocked=false;
+    for(let i=0;i<this.allNodes.length;i++){
+      const n=this.allNodes[i];
+      this.recoveryCheck.copy(this.recoveryStart[i]).lerp(this.recoveryPose[i],blend);
+      this.recoveryRoot.copy(this.recoveryCheck);
+      world.resolveSphere(this.recoveryCheck,null,n.r,0,0);
+      if(this.recoveryCheck.distanceToSquared(this.recoveryRoot)>0.0225) blocked=true;
+      n.vel.subVectors(this.recoveryCheck,n.pos).multiplyScalar(1/Math.max(dt,1e-4));
+      if(n.vel.lengthSq()>36)n.vel.setLength(6);
+      n.pos.copy(this.recoveryCheck);
+      n.prevPos.copy(n.pos);
+    }
+    if(blocked && t>0.75){
+      this.recoveryPhase=0;
+      this.autoRecoverEligible=false;
+      this.autoRecoverTimer=0;
+      return;
+    }
+    if(t>=2.35){
+      // The target has already blended in; no teleport or height-based deadlock.
+      if(!this.recoveryPoseClear(world)){
+        this.recoveryPhase=0; this.autoRecoverEligible=false; return;
       }
-      this.facingYaw = this.recoveryFacing;
-      this.ragdollMode = false;
-      this.getUpBlend = 0.65;
-      this.recoveryPhase = 0;
-      this.autoRecoverEligible = false;
-      this.autoRecoverTimer = 0;
+      this.facingYaw=this.recoveryFacing;
+      this.ragdollMode=false;
+      this.grounded=true;
+      this.wasGrounded=true;
+      this.getUpBlend=0.90;
+      this.recoveryPhase=0;
+      this.autoRecoverEligible=false;
+      this.autoRecoverTimer=0;
+      for(const node of this.allNodes) node.vel.set(0,0,0);
+      this.updateAnchors(0,0,0);
     }
   }
   public getUpBlend = 1.0;
@@ -393,6 +453,17 @@ export class RagdollPhysics {
     this.anchors.fwd.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
     this.anchors.right.set(Math.cos(this.facingYaw), 0, -Math.sin(this.facingYaw));
 
+    if (this.ragdollMode && this.recoveryPhase > 0) {
+      this.anchors.right.set(Math.cos(this.recoveryFacing),0,-Math.sin(this.recoveryFacing));
+      this.nextFallUp.subVectors(this.chest.pos,this.pelvis.pos).normalize();
+      this.anchors.right.addScaledVector(this.nextFallUp,-this.anchors.right.dot(this.nextFallUp)).normalize();
+      this.anchors.fwd.crossVectors(this.anchors.right,this.nextFallUp).normalize();
+      this.anchors.lHip.copy(this.pelvis.pos).addScaledVector(this.anchors.right,-this.anthropometry.hipHalfWidth);
+      this.anchors.rHip.copy(this.pelvis.pos).addScaledVector(this.anchors.right,this.anthropometry.hipHalfWidth);
+      this.anchors.lShoulder.copy(this.chest.pos).addScaledVector(this.anchors.right,-this.anthropometry.shoulderHalfWidth);
+      this.anchors.rShoulder.copy(this.chest.pos).addScaledVector(this.anchors.right,this.anthropometry.shoulderHalfWidth);
+      return this.anchors;
+    }
     if (this.ragdollMode) {
       // Parallel transport the body frame as the spine falls; joints no longer
       // stay fixed to world-horizontal yaw while the torso rolls.
@@ -664,8 +735,9 @@ export class RagdollPhysics {
     lSwinging = false,
     rSwinging = false
   ): void {
-    this.recoveryGravity = gravity;
+    const recoveryWasActive = this.recoveryPhase > 0;
     this.applyFallResponse(dt, world);
+    if (recoveryWasActive) return;
     // Apply gravity and subtle aerodynamic damping, then integrate positions
     const airDamp = Math.max(0, 1 - 0.35 * dt);
     for (let i = 0; i < this.allNodes.length; i++) {
