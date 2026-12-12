@@ -823,3 +823,48 @@ test('Tier 3 heavy landing drives deep crouch and ground-brace hand contacts', (
 
 
 
+
+
+test('pose-matched recovery finishes from both face-up and face-down falls', () => {
+  for (const sign of [-1,1]) {
+    const world = new CollisionWorld();
+    world.addOBB(0,-0.5,0,40,1,40);
+    const body = new RagdollPhysics();
+    body.resetAt(0,0,0,0);
+    const center = body.pelvis.pos.clone();
+    const axis = new THREE.Vector3(1,0,0);
+    for (const node of body.allNodes) {
+      node.pos.sub(center).applyAxisAngle(axis,sign*Math.PI/2);
+      node.pos.y = Math.max(node.r+0.005,node.pos.y+0.19);
+      node.vel.set(0,0,0);
+    }
+    body.ragdollMode=true;
+    body.grounded=false;
+    assert.ok(body.beginRecovery(world));
+    for (let i=0;i<480 && body.ragdollMode;i++) {
+      body.integrateAndSolve(1/120,18,world,0,0,0,i*1000/120);
+      for(const n of body.allNodes) assert.ok(Number.isFinite(n.pos.y));
+    }
+    assert.equal(body.ragdollMode,false);
+    assert.equal(body.recoveryPhase,0);
+    assert.ok(body.pelvis.pos.y > 0.8);
+    assert.ok(Math.abs(body.lFoot.pos.y-body.anthropometry.footSoleOffset)<0.03);
+    assert.ok(Math.abs(body.rFoot.pos.y-body.anthropometry.footSoleOffset)<0.03);
+  }
+});
+
+test('recovery refuses standing beneath a blocking ceiling', () => {
+  const world=new CollisionWorld();
+  world.addOBB(0,-0.5,0,40,1,40);
+  world.addOBB(0,1.30,0,3,0.20,3);
+  const body=new RagdollPhysics();
+  body.resetAt(0,0,0,0);
+  const center=body.pelvis.pos.clone();
+  for(const n of body.allNodes){
+    n.pos.sub(center).applyAxisAngle(new THREE.Vector3(1,0,0),Math.PI/2);
+    n.pos.y=Math.max(n.r+0.005,n.pos.y+0.19);
+  }
+  body.ragdollMode=true;
+  assert.equal(body.beginRecovery(world),false);
+  assert.equal(body.recoveryPhase,0);
+});
