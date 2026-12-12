@@ -716,7 +716,7 @@ export class SimulationEngine {
     }
 
     // Jump trigger
-    if (this.input.jumpQueued && !this.ragdoll.ragdollMode && this.ragdoll.grounded && !this.gait.mantle.active) {
+    if (this.input.jumpQueued && !this.ragdoll.ragdollMode && this.ragdoll.grounded && !this.gait.mantle.active && this.gait.crouchDepth < 0.08) {
       const jumpVel = 9.3;
       this.ragdoll.jumpTimer = 0.26;
       this.ragdoll.isJumpAirborne = true;
@@ -839,6 +839,9 @@ export class SimulationEngine {
     }
 
     if (!this.ragdoll.ragdollMode) {
+      // Slow before overhead contact; stop at openings below the supported crouch range.
+      const crouchSpeed = this.gait.ceilingBlocked ? 0 : 1 - Math.min(0.65, this.gait.crouchDepth * 1.1);
+      targetSpeed *= crouchSpeed;
       const pushPulse = 1.0 + 0.055 * Math.cos(this.gait.cycle * Math.PI * 4) * this.gait.strideWeight;
       let desiredVx = _moveDir.x * targetSpeed * pushPulse * landingSpeedScale;
       let desiredVz = _moveDir.z * targetSpeed * pushPulse * landingSpeedScale;
