@@ -23,7 +23,8 @@ export type TeleportId =
   | 'wave'
   | 'bumps'
   | 'beam'
-  | 'parkour';
+  | 'parkour'
+  | 'ceiling';
 
 export interface SimulationParams {
   walkSpeed: number;
