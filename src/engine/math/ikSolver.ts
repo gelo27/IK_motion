@@ -28,12 +28,22 @@ export function solveTwoBoneIK(
   outClampedEnd?: THREE.Vector3,
   softStretchZone = 0.992
 ): number {
+  if (!Number.isFinite(len1) || !Number.isFinite(len2) || len1 <= 0 || len2 <= 0) {
+    throw new RangeError('IK bone lengths must be finite and positive');
+  }
+  if (!Number.isFinite(root.x) || !Number.isFinite(root.y) || !Number.isFinite(root.z) ||
+      !Number.isFinite(target.x) || !Number.isFinite(target.y) || !Number.isFinite(target.z) ||
+      !Number.isFinite(poleHint.x) || !Number.isFinite(poleHint.y) || !Number.isFinite(poleHint.z)) {
+    throw new RangeError('IK vectors must be finite');
+  }
   _toTarget.subVectors(target, root);
   const rawDist = _toTarget.length();
-  const minReach = Math.max(0.08, Math.abs(len1 - len2) + 0.04);
   const maxTotal = len1 + len2;
-  const hardMax = maxTotal - 0.002;
-  const softStart = maxTotal * softStretchZone;
+  const margin = Math.min(len1, len2) * 0.004;
+  const minReach = Math.abs(len1 - len2) + margin;
+  const hardMax = maxTotal - margin;
+  const zone = Number.isFinite(softStretchZone) ? THREE.MathUtils.clamp(softStretchZone, 0, 1) : 0.992;
+  const softStart = THREE.MathUtils.clamp(maxTotal * zone, minReach, hardMax);
 
   let dist = rawDist;
   if (dist < minReach) {
@@ -42,7 +52,7 @@ export function solveTwoBoneIK(
     // Smooth exponential asymptotic approach to hardMax (soft knee/elbow hyperextension guard)
     const excess = dist - softStart;
     const range = hardMax - softStart;
-    dist = softStart + range * (1 - Math.exp(-excess / Math.max(1e-4, range)));
+    dist = range > 0 ? softStart - range * Math.expm1(-excess / range) : hardMax;
     dist = Math.min(hardMax, dist);
   }
 
@@ -70,7 +80,7 @@ export function solveTwoBoneIK(
     _bendDir.set(0, 0, 1);
     _bendDir.addScaledVector(_dir, -_bendDir.dot(_dir));
     if (_bendDir.lengthSq() < 1e-6) {
-      _bendDir.set(1, 0, 0);
+      _bendDir.set(1, 0, 0).addScaledVector(_dir, -_dir.x);
     }
   }
   _bendDir.normalize();
