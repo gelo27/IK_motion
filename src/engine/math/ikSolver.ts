@@ -4,6 +4,12 @@ import * as THREE from 'three';
 const _toTarget = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _bendDir = new THREE.Vector3();
+const _previousBend = new THREE.Vector3();
+
+/** Flexion in radians: zero is straight, PI is fully folded. */
+export interface JointFlexionLimits { min: number; max: number; }
+export const KNEE_LIMITS: JointFlexionLimits = { min: 0.035, max: 2.62 };
+export const ELBOW_LIMITS: JointFlexionLimits = { min: 0.02, max: 2.70 };
 
 /**
  * Analytical 2-Bone IK solver using the Law of Cosines with soft hyperextension compression.
@@ -26,7 +32,9 @@ export function solveTwoBoneIK(
   len2: number,
   outMid: THREE.Vector3,
   outClampedEnd?: THREE.Vector3,
-  softStretchZone = 0.992
+  softStretchZone = 0.992,
+  limits?: JointFlexionLimits,
+  previousMid?: THREE.Vector3
 ): number {
   if (!Number.isFinite(len1) || !Number.isFinite(len2) || len1 <= 0 || len2 <= 0) {
     throw new RangeError('IK bone lengths must be finite and positive');
@@ -40,8 +48,14 @@ export function solveTwoBoneIK(
   const rawDist = _toTarget.length();
   const maxTotal = len1 + len2;
   const margin = Math.min(len1, len2) * 0.004;
-  const minReach = Math.abs(len1 - len2) + margin;
-  const hardMax = maxTotal - margin;
+  let minReach = Math.abs(len1 - len2) + margin;
+  let hardMax = maxTotal - margin;
+  if (limits) {
+    const min = THREE.MathUtils.clamp(limits.min, 0, Math.PI);
+    const max = THREE.MathUtils.clamp(limits.max, min, Math.PI);
+    minReach = Math.max(minReach, Math.min(hardMax, Math.sqrt(Math.max(0, len1 * len1 + len2 * len2 + 2 * len1 * len2 * Math.cos(max)))));
+    hardMax = Math.max(minReach, Math.min(hardMax, Math.sqrt(Math.max(0, len1 * len1 + len2 * len2 + 2 * len1 * len2 * Math.cos(min)))));
+  }
   const zone = Number.isFinite(softStretchZone) ? THREE.MathUtils.clamp(softStretchZone, 0, 1) : 0.992;
   const softStart = THREE.MathUtils.clamp(maxTotal * zone, minReach, hardMax);
 
@@ -75,6 +89,16 @@ export function solveTwoBoneIK(
 
   // Orthogonalize pole hint against limb axis
   _bendDir.copy(poleHint).addScaledVector(_dir, -poleHint.dot(_dir));
+  if (previousMid && _bendDir.lengthSq() < 0.01) {
+    _previousBend.subVectors(previousMid, root);
+    _previousBend.addScaledVector(_dir, -_previousBend.dot(_dir));
+    if (_previousBend.lengthSq() > 1e-10) {
+      _previousBend.normalize();
+      const weight = THREE.MathUtils.clamp(_bendDir.length() / 0.1, 0, 1);
+      if (_bendDir.lengthSq() > 1e-10) _bendDir.normalize();
+      _bendDir.multiplyScalar(weight).addScaledVector(_previousBend, 1 - weight);
+    }
+  }
   if (_bendDir.lengthSq() < 1e-6) {
     // Fallback orthogonal axis if poleHint is collinear with _dir
     _bendDir.set(0, 0, 1);
