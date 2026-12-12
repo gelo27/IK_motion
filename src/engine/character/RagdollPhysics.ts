@@ -162,6 +162,11 @@ export class RagdollPhysics {
     rShoulder: new THREE.Vector3(),
   };
 
+  private readonly fallUp = new THREE.Vector3(0, 1, 0);
+  private readonly fallRight = new THREE.Vector3(1, 0, 0);
+  private readonly nextFallUp = new THREE.Vector3();
+  private readonly fallRotation = new THREE.Quaternion();
+  private fallFrameActive = false;
   private _pRight = new THREE.Vector3();
   private _sRight = new THREE.Vector3();
 
@@ -169,6 +174,29 @@ export class RagdollPhysics {
     this.anchors.fwd.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
     this.anchors.right.set(Math.cos(this.facingYaw), 0, -Math.sin(this.facingYaw));
 
+    if (this.ragdollMode) {
+      // Parallel transport the body frame as the spine falls; joints no longer
+      // stay fixed to world-horizontal yaw while the torso rolls.
+      this.nextFallUp.subVectors(this.chest.pos, this.pelvis.pos);
+      if (this.nextFallUp.lengthSq() < 1e-8) this.nextFallUp.copy(this.fallUp);
+      else this.nextFallUp.normalize();
+      if (!this.fallFrameActive) {
+        this.fallRight.copy(this.anchors.right);
+        this.fallUp.set(0, 1, 0);
+        this.fallFrameActive = true;
+      }
+      this.fallRotation.setFromUnitVectors(this.fallUp, this.nextFallUp);
+      this.fallRight.applyQuaternion(this.fallRotation).normalize();
+      this.fallUp.copy(this.nextFallUp);
+      this.anchors.right.copy(this.fallRight);
+      this.anchors.fwd.crossVectors(this.fallRight, this.fallUp).normalize();
+      this.anchors.lHip.copy(this.pelvis.pos).addScaledVector(this.fallRight, -this.anthropometry.hipHalfWidth);
+      this.anchors.rHip.copy(this.pelvis.pos).addScaledVector(this.fallRight, this.anthropometry.hipHalfWidth);
+      this.anchors.lShoulder.copy(this.chest.pos).addScaledVector(this.fallRight, -this.anthropometry.shoulderHalfWidth);
+      this.anchors.rShoulder.copy(this.chest.pos).addScaledVector(this.fallRight, this.anthropometry.shoulderHalfWidth);
+      return this.anchors;
+    }
+    this.fallFrameActive = false;
     const pYaw = this.facingYaw + pelvisTwist;
     this._pRight.set(Math.cos(pYaw), 0, -Math.sin(pYaw));
     this.anchors.lHip
@@ -426,7 +454,7 @@ export class RagdollPhysics {
       n.prevPos.copy(n.pos);
     }
 
-    const iterations = 6;
+    const iterations = this.ragdollMode ? 9 : 6;
     const lShinR = !this.ragdollMode && lSwinging ? 0.042 : 0.065;
     const rShinR = !this.ragdollMode && rSwinging ? 0.042 : 0.065;
 
@@ -435,16 +463,16 @@ export class RagdollPhysics {
       this.solveDistance(this.chest, this.head, this.anthropometry.neckLen, 0.96);
 
       const anchors = this.updateAnchors(pelvisTwist, shoulderTwist, pelvicList);
-      this.solveAnchorDistance(anchors.lHip, this.lKnee, this.anthropometry.thighLen, 0.96);
+      this.solveAnchorDistance(anchors.lHip, this.lKnee, this.anthropometry.thighLen, 0.96, this.pelvis);
       this.solveDistance(this.lKnee, this.lFoot, this.anthropometry.shinLen, 0.96);
 
-      this.solveAnchorDistance(anchors.rHip, this.rKnee, this.anthropometry.thighLen, 0.96);
+      this.solveAnchorDistance(anchors.rHip, this.rKnee, this.anthropometry.thighLen, 0.96, this.pelvis);
       this.solveDistance(this.rKnee, this.rFoot, this.anthropometry.shinLen, 0.96);
 
-      this.solveAnchorDistance(anchors.lShoulder, this.lElbow, this.anthropometry.upperArmLen, 0.92);
+      this.solveAnchorDistance(anchors.lShoulder, this.lElbow, this.anthropometry.upperArmLen, 0.92, this.chest);
       this.solveDistance(this.lElbow, this.lHand, this.anthropometry.forearmLen, 0.92);
 
-      this.solveAnchorDistance(anchors.rShoulder, this.rElbow, this.anthropometry.upperArmLen, 0.92);
+      this.solveAnchorDistance(anchors.rShoulder, this.rElbow, this.anthropometry.upperArmLen, 0.92, this.chest);
       this.solveDistance(this.rElbow, this.rHand, this.anthropometry.forearmLen, 0.92);
 
       // Anatomical hinge / cone constraints (prevent backward knee bending & extreme spine inversion)
@@ -490,6 +518,13 @@ export class RagdollPhysics {
       // Mid-shin capsule collision against stairs/edges so shins never slice through step nosings
       this.resolveMidSegmentWorld(this.lKnee, this.lFoot, lShinR, world);
       this.resolveMidSegmentWorld(this.rKnee, this.rFoot, rShinR, world);
+      if (this.ragdollMode) {
+        const scale = this.anthropometry.footSoleOffset / 0.08;
+        this.resolveMidSegmentWorld(this.pelvis, this.chest, 0.13 * scale, world);
+        this.resolveMidSegmentWorld(this.chest, this.head, 0.075 * scale, world);
+        this.resolveMidSegmentWorld(this.lElbow, this.lHand, 0.05 * scale, world);
+        this.resolveMidSegmentWorld(this.rElbow, this.rHand, 0.05 * scale, world);
+      }
     }
 
     // Velocity reconciliation & restitution
@@ -497,7 +532,8 @@ export class RagdollPhysics {
     for (let i = 0; i < this.allNodes.length; i++) {
       const n = this.allNodes[i];
       _v1.copy(n.pos).sub(n.prevPos).multiplyScalar(invDt);
-      n.vel.addScaledVector(_v1, 0.62);
+      n.vel.addScaledVector(_v1, this.ragdollMode ? 0.38 : 0.62);
+      if (this.ragdollMode && n.vel.lengthSq() > 1225) n.vel.setLength(35);
 
       const isActiveFoot = !this.ragdollMode && (n === this.lFoot || n === this.rFoot);
       const fric = isActiveFoot ? (this.slipOffTimer > 0 ? 0.18 : 0.992) : 0.80;
@@ -541,13 +577,17 @@ export class RagdollPhysics {
     _proj.copy(hipPos).addScaledVector(_legAxis, projLen);
     _bend.copy(knee.pos).sub(_proj);
 
-    // Ensure knee bends forward relative to body forward (never backward hyperextension)
-    const fwdDot = _bend.dot(bodyFwd);
-    if (!this.ragdollMode && fwdDot < 0.01) {
-      knee.pos.addScaledVector(bodyFwd, (0.01 - fwdDot) * 0.7);
-    } else if (this.ragdollMode && fwdDot < -0.04) {
-      knee.pos.addScaledVector(bodyFwd, (-0.04 - fwdDot) * 0.55);
-    }
+    // Project the bend into the sagittal plane perpendicular to the leg.
+    // Preserve bend magnitude instead of introducing arbitrary sideways motion.
+    _v2.copy(bodyFwd).addScaledVector(_legAxis, -bodyFwd.dot(_legAxis));
+    if (_v2.lengthSq() < 1e-6) return;
+    _v2.normalize();
+    const bendLength = _bend.length();
+    if (bendLength < 1e-5) return;
+    const alignment = _bend.dot(_v2) / bendLength;
+    if (this.ragdollMode && alignment > -0.20) return;
+    _v2.multiplyScalar(bendLength).add(_proj);
+    knee.pos.lerp(_v2, this.ragdollMode ? 0.32 : 0.30);
   }
 
   private constrainElbowHinge(
@@ -636,12 +676,19 @@ export class RagdollPhysics {
     b.pos.addScaledVector(_diff, -corr * (b.invMass / wSum));
   }
 
-  private solveAnchorDistance(anchorPos: THREE.Vector3, node: PhysicsNode, restLen: number, stiffness: number): void {
+  private solveAnchorDistance(anchorPos: THREE.Vector3, node: PhysicsNode, restLen: number, stiffness: number, parent?: PhysicsNode): void {
     _diff.copy(node.pos).sub(anchorPos);
     const len = _diff.length();
     if (len < 1e-6) return;
     const corr = ((len - restLen) / len) * stiffness;
-    node.pos.addScaledVector(_diff, -corr);
+    if (this.ragdollMode && parent) {
+      const sum = parent.invMass + node.invMass;
+      const parentWeight = parent.invMass / sum;
+      parent.pos.addScaledVector(_diff, corr * parentWeight);
+      node.pos.addScaledVector(_diff, -corr * (1 - parentWeight));
+    } else {
+      node.pos.addScaledVector(_diff, -corr);
+    }
   }
 
   private pushOutOfSegment(node: PhysicsNode, segA: THREE.Vector3, segB: THREE.Vector3, segRadius: number): void {
