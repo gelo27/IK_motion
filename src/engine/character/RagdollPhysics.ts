@@ -54,6 +54,9 @@ const _legAxis = new THREE.Vector3();
 const _armAxis = new THREE.Vector3();
 const _proj = new THREE.Vector3();
 const _bend = new THREE.Vector3();
+const _centerMass = new THREE.Vector3();
+const _centerVelocity = new THREE.Vector3();
+const _supportPoint = new THREE.Vector3();
 
 export class RagdollPhysics {
   public pelvis = makeNode(0, 0.92, 0, 0.14, 3.0);
@@ -241,7 +244,9 @@ export class RagdollPhysics {
     rFootTarget: THREE.Vector3,
     rFootVel: THREE.Vector3,
     rKneeTarget: THREE.Vector3,
-    rKneeVel: THREE.Vector3
+    rKneeVel: THREE.Vector3,
+    leftPlanted = false,
+    rightPlanted = false
   ): void {
     const stiff = stiffness * (0.32 + 0.68 * this.getUpBlend);
 
@@ -269,6 +274,41 @@ export class RagdollPhysics {
       const blend = Math.min(1, accel * dt);
       this.pelvis.vel.x += (desiredVx - this.pelvis.vel.x) * blend;
       this.pelvis.vel.z += (desiredVz - this.pelvis.vel.z) * blend;
+
+      // Capture-point feedback: balance against the actual support segment, not
+      // the pelvis alone. Restrict to near-idle so commanded locomotion is not opposed.
+      if (this.grounded && this.hitStun <= 0 && this.getUpBlend > 0.9 &&
+          this.slipOffTimer <= 0 && this.landingTier === 0 &&
+          (leftPlanted || rightPlanted) && Math.hypot(desiredVx, desiredVz) < 0.35) {
+        _centerMass.set(0, 0, 0);
+        _centerVelocity.set(0, 0, 0);
+        let mass = 0;
+        for (const node of this.allNodes) {
+          _centerMass.addScaledVector(node.pos, node.mass);
+          _centerVelocity.addScaledVector(node.vel, node.mass);
+          mass += node.mass;
+        }
+        _centerMass.divideScalar(mass);
+        _centerVelocity.divideScalar(mass);
+        const horizon = Math.sqrt(Math.max(0.15, _centerMass.y - this.groundY) / Math.max(1, gravity));
+        const cx = _centerMass.x + _centerVelocity.x * horizon;
+        const cz = _centerMass.z + _centerVelocity.z * horizon;
+        if (leftPlanted && rightPlanted) {
+          const dx = rFootTarget.x - lFootTarget.x, dz = rFootTarget.z - lFootTarget.z;
+          const t = THREE.MathUtils.clamp(((cx - lFootTarget.x) * dx + (cz - lFootTarget.z) * dz) / Math.max(1e-8, dx * dx + dz * dz), 0, 1);
+          _supportPoint.copy(lFootTarget).lerp(rFootTarget, t);
+        } else {
+          _supportPoint.copy(leftPlanted ? lFootTarget : rFootTarget);
+        }
+        const ex = cx - _supportPoint.x, ez = cz - _supportPoint.z;
+        const error = Math.hypot(ex, ez);
+        const deadZone = 0.065;
+        if (error > deadZone) {
+          const gain = Math.min(2.5, (error - deadZone) * 12) / error;
+          this.pelvis.vel.x -= ex * gain * dt;
+          this.pelvis.vel.z -= ez * gain * dt;
+        }
+      }
 
       if (this.grounded) {
         const pyErr = gaitOut.targetPelvisY - this.pelvis.pos.y;
