@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { solveTwoBoneIK } from './ikSolver';
+import { solveTwoBoneIK, KNEE_LIMITS, ELBOW_LIMITS } from './ikSolver';
 
 test('solveTwoBoneIK maintains exact thigh and shin bone lengths for reachable targets', () => {
   const hip = new THREE.Vector3(0, 0.90, 0);
@@ -70,4 +70,30 @@ test('IK rejects non-positive lengths and non-finite inputs', () => {
   assert.throws(() => solveTwoBoneIK(v, v, v, 0, 1, new THREE.Vector3()), RangeError);
   assert.throws(() => solveTwoBoneIK(v, v, v, 1, NaN, new THREE.Vector3()), RangeError);
   assert.throws(() => solveTwoBoneIK(v, new THREE.Vector3(NaN, 0, 0), v, 1, 1, new THREE.Vector3()), RangeError);
+});
+
+test('anatomical flexion limits bound the solved knee and elbow angle', () => {
+  const root = new THREE.Vector3();
+  const mid = new THREE.Vector3();
+  const end = new THREE.Vector3();
+  const pole = new THREE.Vector3(0, 0, 1);
+  for (const limits of [KNEE_LIMITS, ELBOW_LIMITS]) {
+    for (const d of [0, 0.01, 0.2, 0.6, 1, 5]) {
+      solveTwoBoneIK(root, new THREE.Vector3(0, -d, 0), pole, 0.4, 0.35, mid, end, 0.992, limits);
+      const angle = mid.clone().sub(root).angleTo(end.clone().sub(mid));
+      assert.ok(angle >= limits.min - 1e-8 && angle <= limits.max + 1e-8, String(angle));
+      assert.ok(Math.abs(root.distanceTo(mid) - 0.4) < 1e-8);
+      assert.ok(Math.abs(mid.distanceTo(end) - 0.35) < 1e-8);
+    }
+  }
+});
+
+test('collinear pole uses previous bend side rather than arbitrary fallback', () => {
+  const root = new THREE.Vector3();
+  const target = new THREE.Vector3(0, -0.65, 0);
+  const pole = new THREE.Vector3(0, -1, 0);
+  const previous = new THREE.Vector3(0, -0.3, -0.15);
+  const mid = new THREE.Vector3();
+  solveTwoBoneIK(root, target, pole, 0.4, 0.4, mid, undefined, 0.992, KNEE_LIMITS, previous);
+  assert.ok(mid.z < 0);
 });
