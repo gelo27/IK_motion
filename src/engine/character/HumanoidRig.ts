@@ -13,6 +13,7 @@ const _palmY = new THREE.Vector3();
 const _palmZ = new THREE.Vector3();
 const _palmX = new THREE.Vector3();
 const _palmBasis = new THREE.Matrix4();
+const _renderAnchors = Array.from({length: 4}, () => new THREE.Vector3());
 
 function createRadialShadowTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -31,6 +32,7 @@ function createRadialShadowTexture(): THREE.CanvasTexture {
 }
 
 export class HumanoidRig {
+  private readonly renderPoints = Array.from({length: 11}, () => new THREE.Vector3());
   public rootGroup = new THREE.Group();
   public debugGroup = new THREE.Group();
 
@@ -375,63 +377,74 @@ export class HumanoidRig {
     }
   }
 
-  public sync(ragdoll: RagdollPhysics, gait: GaitController, showIkDebug: boolean): void {
+  public sync(ragdoll: RagdollPhysics, gait: GaitController, showIkDebug: boolean, alpha = 1): void {
     const a = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+    const t = THREE.MathUtils.clamp(alpha, 0, 1);
+    for (let i = 0; i < ragdoll.allNodes.length; i++) {
+      const n = ragdoll.allNodes[i];
+      this.renderPoints[i].lerpVectors(n.renderPrevPos, n.pos, t);
+    }
+    const [pelvis, chest, head, lKnee, lFoot, rKnee, rFoot, lElbow, lHand, rElbow, rHand] = this.renderPoints;
+    // Translate attachment anchors by the interpolated parent displacement.
+    const lHip = _renderAnchors[0].copy(a.lHip).sub(ragdoll.pelvis.pos).add(pelvis);
+    const rHip = _renderAnchors[1].copy(a.rHip).sub(ragdoll.pelvis.pos).add(pelvis);
+    const lShoulder = _renderAnchors[2].copy(a.lShoulder).sub(ragdoll.chest.pos).add(chest);
+    const rShoulder = _renderAnchors[3].copy(a.rShoulder).sub(ragdoll.chest.pos).add(chest);
 
     // Spine, pelvis & neck
-    this.orientBetween(this.spineMesh, ragdoll.pelvis.pos, ragdoll.chest.pos, ragdoll.facingYaw + gait.shoulderTwist * 0.5);
-    this.pelvisMesh.position.copy(ragdoll.pelvis.pos);
+    this.orientBetween(this.spineMesh, pelvis, chest, ragdoll.facingYaw + gait.shoulderTwist * 0.5);
+    this.pelvisMesh.position.copy(pelvis);
     this.pelvisMesh.rotation.set(0, ragdoll.facingYaw + gait.pelvisTwist, gait.pelvicList * 1.4);
 
-    this.orientBetween(this.neckMesh, ragdoll.chest.pos, ragdoll.head.pos);
+    this.orientBetween(this.neckMesh, chest, head);
 
     // Head gaze stabilization
-    this.headGroup.position.copy(ragdoll.head.pos);
-    _lookTarget.copy(ragdoll.head.pos).add(a.fwd);
+    this.headGroup.position.copy(head);
+    _lookTarget.copy(head).add(a.fwd);
     this.headGroup.lookAt(_lookTarget);
 
     // Legs (notice orientBetween aligns local +Y from pA to pB, so knee->hip keeps top collar at hip)
-    this.orientBetween(this.lThigh, ragdoll.lKnee.pos, a.lHip);
-    this.orientBetween(this.lShin, ragdoll.lFoot.pos, ragdoll.lKnee.pos);
-    this.orientBetween(this.rThigh, ragdoll.rKnee.pos, a.rHip);
-    this.orientBetween(this.rShin, ragdoll.rFoot.pos, ragdoll.rKnee.pos);
+    this.orientBetween(this.lThigh, lKnee, lHip);
+    this.orientBetween(this.lShin, lFoot, lKnee);
+    this.orientBetween(this.rThigh, rKnee, rHip);
+    this.orientBetween(this.rShin, rFoot, rKnee);
 
     // Arms
-    this.orientBetween(this.lUpperArm, ragdoll.lElbow.pos, a.lShoulder);
-    this.orientBetween(this.lForearm, ragdoll.lHand.pos, ragdoll.lElbow.pos);
-    this.orientBetween(this.rUpperArm, ragdoll.rElbow.pos, a.rShoulder);
-    this.orientBetween(this.rForearm, ragdoll.rHand.pos, ragdoll.rElbow.pos);
+    this.orientBetween(this.lUpperArm, lElbow, lShoulder);
+    this.orientBetween(this.lForearm, lHand, lElbow);
+    this.orientBetween(this.rUpperArm, rElbow, rShoulder);
+    this.orientBetween(this.rForearm, rHand, rElbow);
 
     // Hands: orient palm flat onto wall/ledge surface when bracing or climbing, else align with forearm
     const out = gait.frameOutput;
     this.orientHand(
       this.lHandGroup,
-      ragdoll.lElbow.pos,
-      ragdoll.lHand.pos,
+      lElbow,
+      lHand,
       out.lHandContactActive ? out.lHandPalmNormal : null,
       a.fwd
     );
     this.orientHand(
       this.rHandGroup,
-      ragdoll.rElbow.pos,
-      ragdoll.rHand.pos,
+      rElbow,
+      rHand,
       out.rHandContactActive ? out.rHandPalmNormal : null,
       a.fwd
     );
 
     // Articulated feet oriented to yaw + raycast surface pitch & roll
-    this.lFootGroup.position.copy(ragdoll.lFoot.pos);
+    this.lFootGroup.position.copy(lFoot);
     _footEuler.set(-gait.left.pitch, ragdoll.facingYaw, gait.left.roll, 'YXZ');
     this.lFootGroup.quaternion.setFromEuler(_footEuler);
 
-    this.rFootGroup.position.copy(ragdoll.rFoot.pos);
+    this.rFootGroup.position.copy(rFoot);
     _footEuler.set(-gait.right.pitch, ragdoll.facingYaw, gait.right.roll, 'YXZ');
     this.rFootGroup.quaternion.setFromEuler(_footEuler);
 
     // Ground Contact Shadow Disc
-    const heightAboveFloor = Math.max(0, ragdoll.pelvis.pos.y - ragdoll.groundY - 0.85);
+    const heightAboveFloor = Math.max(0, pelvis.y - ragdoll.groundY - 0.85);
     const shadowScale = Math.max(0.45, 1.0 - heightAboveFloor * 0.25);
-    this.contactShadow.position.set(ragdoll.pelvis.pos.x, ragdoll.groundY + 0.016, ragdoll.pelvis.pos.z);
+    this.contactShadow.position.set(pelvis.x, ragdoll.groundY + 0.016, pelvis.z);
     this.contactShadow.scale.setScalar(shadowScale);
     (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(0.18, 0.65 - heightAboveFloor * 0.22);
 
