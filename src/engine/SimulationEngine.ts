@@ -338,7 +338,10 @@ export class SimulationEngine {
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
+    if (this.activePointers.size >= 2 || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    e.preventDefault();
     this.audio.unlock();
+    this.renderer.domElement.setPointerCapture(e.pointerId);
     this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.activePointers.size === 2) {
       const pts = Array.from(this.activePointers.values());
@@ -349,6 +352,7 @@ export class SimulationEngine {
   private handlePointerMove = (e: PointerEvent): void => {
     const prev = this.activePointers.get(e.pointerId);
     if (!prev) return;
+    if (e.cancelable) e.preventDefault();
 
     if (this.activePointers.size === 1) {
       const dx = e.clientX - prev.x;
@@ -378,6 +382,18 @@ export class SimulationEngine {
     }
   };
 
+  private clearInput = (): void => {
+    this.activePointers.clear();
+    this.lastPinchDist = 0;
+    this.input.moveX = 0;
+    this.input.moveZ = 0;
+    this.input.sprint = false;
+    this.input.jumpQueued = false;
+    for (const key of Object.keys(this.keys)) this.keys[key] = false;
+  };
+
+  private handleVisibility = (): void => { if (document.hidden) this.clearInput(); };
+
   private handleWheel = (e: WheelEvent): void => {
     e.preventDefault();
     this.camDist = THREE.MathUtils.clamp(this.camDist + e.deltaY * 0.004, 2.8, 13.5);
@@ -393,7 +409,11 @@ export class SimulationEngine {
     window.addEventListener('keyup', this.handleKeyUp);
 
     const canvas = this.renderer.domElement;
+    canvas.style.touchAction = 'none';
     canvas.addEventListener('pointerdown', this.handlePointerDown);
+    canvas.addEventListener('lostpointercapture', this.handlePointerUp);
+    window.addEventListener('blur', this.clearInput);
+    document.addEventListener('visibilitychange', this.handleVisibility);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('pointercancel', this.handlePointerUp);
@@ -1102,6 +1122,9 @@ export class SimulationEngine {
 
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('pointerdown', this.handlePointerDown);
+    canvas.removeEventListener('lostpointercapture', this.handlePointerUp);
+    window.removeEventListener('blur', this.clearInput);
+    document.removeEventListener('visibilitychange', this.handleVisibility);
     canvas.removeEventListener('wheel', this.handleWheel);
     canvas.removeEventListener('webglcontextlost', this.handleContextLost);
 
