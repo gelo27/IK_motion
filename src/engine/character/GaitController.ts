@@ -317,6 +317,8 @@ export class GaitController {
     targetYaw: 0,
   };
 
+  public crouchDepth = 0;
+  public ceilingBlocked = false;
   private supportLean = 0;
   private recoveryHold = 0;
   private smoothSlopeGrade = 0;
@@ -367,6 +369,8 @@ export class GaitController {
     this.cycle = 0;
     this.strideWeight = 0;
     this.supportLean = 0;
+    this.crouchDepth = 0;
+    this.ceilingBlocked = false;
     this.recoveryHold = 0;
     this.runBlend = 0;
     this.pelvisTwist = 0;
@@ -487,6 +491,27 @@ export class GaitController {
     return classifyTerrainProbe(centerY, aheadY, rearY, centerNormalY, aheadNormalY, probeDist);
   }
 
+  public updateCeiling(world: CollisionWorld, pelvis: THREE.Vector3, floor: number, direction: THREE.Vector3, speed: number, dt: number): void {
+    let clearance = Infinity;
+    if (floor > -9) {
+      const dx = direction.x, dz = direction.z;
+      const ahead = Math.min(1.15, 0.30 + speed * 0.25);
+      // Sample current and predicted head/shoulder footprint, including exit clearance.
+      for (let row = -1; row <= 2; row++) {
+        const distance = row < 0 ? -0.20 : row * ahead * 0.5;
+        for (let side = -1; side <= 1; side++) {
+          _rayOrigin.set(pelvis.x + dx * distance + dz * side * 0.19, floor + 0.55,
+            pelvis.z + dz * distance - dx * side * 0.19);
+          const hit = world.raycast(_rayOrigin, _upVec, 1.45, _edgeHit);
+          if (hit && hit.normal.y < -0.45) clearance = Math.min(clearance, hit.point.y - floor);
+        }
+      }
+    }
+    const target = THREE.MathUtils.clamp(1.85 - clearance, 0, 0.60);
+    this.ceilingBlocked = clearance < 1.25;
+    this.crouchDepth = dampValue(this.crouchDepth, target, target > this.crouchDepth ? 18 : 5, dt);
+  }
+
   private startMantle(
     pelvisPos: THREE.Vector3,
     lFootPos: THREE.Vector3,
@@ -589,6 +614,7 @@ export class GaitController {
 
     const terrain = this.probeTerrain(world, pelvisPos, _moveNorm, moveMag > 0.08 || horizSpeed > 0.22);
     this.output.terrain = terrain;
+    this.updateCeiling(world, pelvisPos, terrain.centerY, _moveNorm, horizSpeed, dt);
     this.smoothSlopeGrade = dampValue(this.smoothSlopeGrade, terrain.slopeGrade, 10, dt);
 
     if (!this.floorYInitialized) {
@@ -607,6 +633,7 @@ export class GaitController {
     if (
       !ragdollMode &&
       !this.mantle.active &&
+      this.crouchDepth < 0.08 &&
       this.mantle.cooldown <= 0 &&
       hitStun <= 0.05 &&
       moveMag > 0.18 &&
@@ -681,10 +708,10 @@ export class GaitController {
     this.strideWeight = dampValue(this.strideWeight, targetStrideW, isStumbling ? 14 : 8.5, dt);
 
     // Smooth biomechanical Walk -> Run transition (subdued on stairs & steep climbs for clean footwork)
-    const rawRunT = THREE.MathUtils.clamp((horizSpeed - 2.35) / 1.45, 0, 1);
+    const rawRunT = THREE.MathUtils.clamp((horizSpeed - 2.65) / 1.65, 0, 1);
     const targetRunBlend = rawRunT * rawRunT * (3 - 2 * rawRunT);
     const climbDamp = terrain.isStairAscent || terrain.isStairDescent ? 0.18 : terrain.isSlope ? 0.45 : 1.0;
-    this.runBlend = dampValue(this.runBlend, targetRunBlend * climbDamp, 8, dt);
+    this.runBlend = dampValue(this.runBlend, targetRunBlend * climbDamp * (1 - Math.min(1, this.crouchDepth * 4)), 8, dt);
 
     const stanceRatio = turnInPlace ? 0.65 : THREE.MathUtils.lerp(0.58, 0.40, this.runBlend);
 
@@ -697,7 +724,8 @@ export class GaitController {
           ? Math.max(0.76, 1 - gradeMag * 0.28)
           : 1.0;
 
-    let strideHalf = Math.min(0.35, 0.10 + horizSpeed * 0.095) * this.strideWeight * slopeStrideScale;
+    let strideHalf = Math.min(0.40, 0.12 + horizSpeed * 0.10) * this.strideWeight * slopeStrideScale;
+    strideHalf *= 1 - Math.min(0.35, this.crouchDepth * 0.55);
     if (turnInPlace && !isStumbling) strideHalf = 0;
     if (terrain.isStairAscent) {
       strideHalf = Math.max(strideHalf, 0.25 * this.strideWeight);
@@ -941,15 +969,15 @@ export class GaitController {
     const strideBob = (walkBob + runHop) * this.strideWeight;
 
     // Tall natural standing & compass-gait walk so legs straighten cleanly at idle and mid-stance
-    const walkBaseDrop = 0.014 * this.strideWeight * (1 - this.runBlend);
-    const runBaseDrop = 0.056 * this.runBlend * this.strideWeight;
+    const walkBaseDrop = 0.004 * this.strideWeight * (1 - this.runBlend);
+    const runBaseDrop = 0.025 * this.runBlend * this.strideWeight;
     const climbSoft = this.smoothSlopeGrade > 0.08 ? Math.min(0.018, this.smoothSlopeGrade * 0.035) : 0;
     const descendSoft = this.smoothSlopeGrade < -0.08 ? Math.min(0.055, Math.abs(this.smoothSlopeGrade) * 0.075) : 0;
     const standingPelvisY =
       DEFAULT_ANTHROPOMETRY.standingPelvisHeight - walkBaseDrop - runBaseDrop - climbSoft - descendSoft;
 
     const effectiveLandingSquash = landingTier > 0 ? landingSquash * landingCurve : landingSquash;
-    let nextTargetPelvisY = this.smoothFloorY + standingPelvisY + strideBob - effectiveLandingSquash;
+    let nextTargetPelvisY = this.smoothFloorY + standingPelvisY + strideBob - effectiveLandingSquash - this.crouchDepth * 0.82;
     // Limit pelvis height using the actual reach of planted, supported legs.
     // Leave flight, mantling and unsupported feet out of the constraint.
     if (grounded && params.ikFootLock && this.runBlend < 0.5 && landingTier === 0 && !terrain.isStairAscent && !(terrain.isSlope && this.smoothSlopeGrade > 0.06)) {
@@ -997,7 +1025,7 @@ export class GaitController {
           : landingTier === 1
             ? 0.025 * landingCurve
             : effectiveLandingSquash * 0.15;
-    const leanFwd = moveMag * (0.035 + this.runBlend * 0.085) + slopeLean + landingChestFwd;
+    const leanFwd = moveMag * (0.012 + this.runBlend * 0.105) + slopeLean + landingChestFwd + this.crouchDepth * 0.42;
 
     const counterLeanX = isStumbling ? THREE.MathUtils.clamp(-pelvisVel.x * 0.045, -0.18, 0.18) : 0;
     const counterLeanZ = isStumbling ? THREE.MathUtils.clamp(-pelvisVel.z * 0.045, -0.18, 0.18) : 0;
@@ -1020,7 +1048,7 @@ export class GaitController {
     this.output.chestOffset
       .set(
         counterLeanX + wallBraceBackX + airSlipX,
-        DEFAULT_ANTHROPOMETRY.spineLen + breathe - landingChestDrop - (!grounded ? 0.04 * braceBlend : 0),
+        DEFAULT_ANTHROPOMETRY.spineLen + breathe - this.crouchDepth * 0.10 - landingChestDrop - (!grounded ? 0.04 * braceBlend : 0),
         counterLeanZ + wallBraceBackZ + airSlipZ
       )
       .addScaledVector(fwd, leanFwd * (this.wallProbe.frontBlocked ? 0.25 : 1.0) + airBraceHunch)
@@ -1037,7 +1065,7 @@ export class GaitController {
     if (params.dynamicWeightTransfer) this.output.chestOffset.addScaledVector(right, this.supportLean);
 
     this.output.headOffset
-      .set(0, DEFAULT_ANTHROPOMETRY.neckLen - (landingTier === 3 ? 0.03 * landingCurve : 0) - (!grounded ? 0.025 * braceBlend : 0), 0)
+      .set(0, DEFAULT_ANTHROPOMETRY.neckLen - this.crouchDepth * 0.12 - (landingTier === 3 ? 0.03 * landingCurve : 0) - (!grounded ? 0.025 * braceBlend : 0), 0)
       .addScaledVector(
         fwd,
         0.015 - this.smoothSlopeGrade * 0.04 + (landingTier >= 2 ? 0.05 * landingCurve : 0) + (!grounded ? 0.05 * braceBlend : 0)
@@ -1047,10 +1075,10 @@ export class GaitController {
     // Arm counter-swing + uphill drive + landing counterbalance / edge-teeter flare
     const armPhase = Math.sin(this.cycle * Math.PI * 2);
     const climbArmBoost = terrain.isStairAscent || this.smoothSlopeGrade > 0.10 ? 1.28 : 1.0;
-    const swingAmp = Math.min(0.36, (0.14 + horizSpeed * 0.05) * climbArmBoost) * this.strideWeight;
+    const swingAmp = Math.min(0.40, (0.12 + horizSpeed * 0.065) * climbArmBoost) * this.strideWeight;
     const lArmFwd = armPhase * swingAmp;
     const rArmFwd = -armPhase * swingAmp;
-    const runArmBend = (this.runBlend * 0.17 + (climbArmBoost > 1 ? 0.08 : 0)) * this.strideWeight;
+    const runArmBend = (this.runBlend * 0.22 + (climbArmBoost > 1 ? 0.08 : 0)) * this.strideWeight;
 
     const stumbleFlare = isStumbling
       ? Math.max(stumbleTimer > 0.05 ? 0.26 : 0, Math.min(0.30, 0.14 + comErrDist * 0.45))
@@ -1724,7 +1752,7 @@ export class GaitController {
       const tz = THREE.MathUtils.lerp(foot.swingStartPos.z, _sampleXZ.z, horizT);
 
       const speedStepScale = Math.min(1.42, 0.54 + horizSpeed * 0.22);
-      const baseLift = params.stepHeight * speedStepScale * this.strideWeight;
+      const baseLift = params.stepHeight * speedStepScale * this.strideWeight * (1 + this.runBlend * 0.18) * (1 - Math.min(0.35, this.crouchDepth * 0.55));
       const endY = landY + DEFAULT_ANTHROPOMETRY.footSoleOffset;
 
       // One shared under-foot probe for clearance and support.
