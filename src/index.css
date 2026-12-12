@@ -11,7 +11,7 @@
     overflow: hidden;
     background-color: #090d16;
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    touch-action: none;
+    overscroll-behavior: none;
     user-select: none;
     -webkit-user-select: none;
   }
@@ -39,3 +39,48 @@ input[type="range"] {
   background: rgba(148, 163, 184, 0.35);
   border-radius: 4px;
 }
+
+/* Separate gameplay input zones from scrollable settings. */
+[data-testid="sim-canvas"], [data-testid="sim-canvas"] canvas {
+  touch-action: none;
+}
+.mobile-stick-zone {
+  position: fixed;
+  left: max(12px, env(safe-area-inset-left));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  width: 112px;
+  height: 112px;
+  z-index: 21;
+  touch-action: none;
+  cursor: grab;
+}
+.mobile-stick-base {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  border: 1px solid #94a3b85c;
+  background: #17223580;
+  opacity: .65;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+}
+.mobile-stick-knob {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: #38bdf8b3;
+  border: 2px solid #bae6fd99;
+  will-change: transform;
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .mobile-stick-zone { width: min(40vw, 260px); height: min(48dvh, 210px); }
+  .mobile-stick-base { width: 124px; height: 124px; }
+}
+.thin-scroll { touch-action: pan-y; overscroll-behavior: contain; }
+.thin-scroll input[type="range"] { touch-action: none; }
+.mobile-action-button { touch-action: none; -webkit-tap-highlight-color: transparent; }
