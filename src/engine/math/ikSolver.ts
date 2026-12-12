@@ -1,0 +1,84 @@
+import * as THREE from 'three';
+
+// Module-scoped scratch vectors for Zero-GC IK solving
+const _toTarget = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+const _bendDir = new THREE.Vector3();
+
+/**
+ * Analytical 2-Bone IK solver using the Law of Cosines with soft hyperextension compression.
+ * Prevents unnatural robotic knee-snapping by softly compressing near full extension.
+ *
+ * @param root World position of hip/shoulder joint
+ * @param target Desired world position of foot/hand
+ * @param poleHint World-space direction hint for mid-joint bending (e.g. forward for knee, backward for elbow)
+ * @param len1 Proximal bone length (thigh or upper arm)
+ * @param len2 Distal bone length (shin or forearm)
+ * @param outMid Output world position for the mid joint (knee/elbow)
+ * @param outClampedEnd Optional output clamped end-effector position
+ * @param softStretchZone Fraction of (len1 + len2) where soft extension begins (default 0.992)
+ */
+export function solveTwoBoneIK(
+  root: THREE.Vector3,
+  target: THREE.Vector3,
+  poleHint: THREE.Vector3,
+  len1: number,
+  len2: number,
+  outMid: THREE.Vector3,
+  outClampedEnd?: THREE.Vector3,
+  softStretchZone = 0.992
+): number {
+  _toTarget.subVectors(target, root);
+  const rawDist = _toTarget.length();
+  const minReach = Math.max(0.08, Math.abs(len1 - len2) + 0.04);
+  const maxTotal = len1 + len2;
+  const hardMax = maxTotal - 0.002;
+  const softStart = maxTotal * softStretchZone;
+
+  let dist = rawDist;
+  if (dist < minReach) {
+    dist = minReach;
+  } else if (dist > softStart) {
+    // Smooth exponential asymptotic approach to hardMax (soft knee/elbow hyperextension guard)
+    const excess = dist - softStart;
+    const range = hardMax - softStart;
+    dist = softStart + range * (1 - Math.exp(-excess / Math.max(1e-4, range)));
+    dist = Math.min(hardMax, dist);
+  }
+
+  if (rawDist > 1e-6) {
+    _dir.copy(_toTarget).divideScalar(rawDist);
+  } else {
+    _dir.set(0, -1, 0);
+  }
+
+  if (outClampedEnd) {
+    outClampedEnd.copy(root).addScaledVector(_dir, dist);
+  }
+
+  const cosA = THREE.MathUtils.clamp(
+    (len1 * len1 + dist * dist - len2 * len2) / (2 * len1 * dist),
+    -1,
+    1
+  );
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+
+  // Orthogonalize pole hint against limb axis
+  _bendDir.copy(poleHint).addScaledVector(_dir, -poleHint.dot(_dir));
+  if (_bendDir.lengthSq() < 1e-6) {
+    // Fallback orthogonal axis if poleHint is collinear with _dir
+    _bendDir.set(0, 0, 1);
+    _bendDir.addScaledVector(_dir, -_bendDir.dot(_dir));
+    if (_bendDir.lengthSq() < 1e-6) {
+      _bendDir.set(1, 0, 0);
+    }
+  }
+  _bendDir.normalize();
+
+  outMid
+    .copy(root)
+    .addScaledVector(_dir, len1 * cosA)
+    .addScaledVector(_bendDir, len1 * sinA);
+
+  return dist;
+}

@@ -1,0 +1,551 @@
+import * as THREE from 'three';
+import { applySpringForce, dampValue } from '../math/spring';
+import type { CollisionWorld } from '../world/CollisionWorld';
+import { DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
+import type { GaitFrameOutput } from './GaitController';
+
+export interface PhysicsNode {
+  pos: THREE.Vector3;
+  prevPos: THREE.Vector3;
+  vel: THREE.Vector3;
+  r: number;
+  mass: number;
+  invMass: number;
+}
+
+export interface RigAnchors {
+  fwd: THREE.Vector3;
+  right: THREE.Vector3;
+  lHip: THREE.Vector3;
+  rHip: THREE.Vector3;
+  lShoulder: THREE.Vector3;
+  rShoulder: THREE.Vector3;
+}
+
+function makeNode(x: number, y: number, z: number, r: number, mass: number): PhysicsNode {
+  return {
+    pos: new THREE.Vector3(x, y, z),
+    prevPos: new THREE.Vector3(x, y, z),
+    vel: new THREE.Vector3(),
+    r,
+    mass,
+    invMass: 1 / mass,
+  };
+}
+
+// Module-scoped scratch vectors (Zero-GC)
+const _diff = new THREE.Vector3();
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _closest = new THREE.Vector3();
+const _midA = new THREE.Vector3();
+const _midB = new THREE.Vector3();
+const _torsoVel = new THREE.Vector3();
+const _chestTarget = new THREE.Vector3();
+const _headTarget = new THREE.Vector3();
+const _pivotQ = new THREE.Quaternion();
+const _footPivotQ = new THREE.Quaternion();
+const _upAxis = new THREE.Vector3(0, 1, 0);
+const _hitNormal = new THREE.Vector3();
+const _legAxis = new THREE.Vector3();
+const _armAxis = new THREE.Vector3();
+const _proj = new THREE.Vector3();
+const _bend = new THREE.Vector3();
+
+export class RagdollPhysics {
+  public pelvis = makeNode(0, 0.92, 0, 0.14, 3.0);
+  public chest = makeNode(0, 1.32, 0, 0.16, 2.8);
+  public head = makeNode(0, 1.62, 0, 0.15, 1.4);
+
+  public lKnee = makeNode(-0.14, 0.52, 0.04, 0.085, 1.0);
+  public lFoot = makeNode(-0.14, 0.08, 0, 0.08, 1.15);
+  public rKnee = makeNode(0.14, 0.52, 0.04, 0.085, 1.0);
+  public rFoot = makeNode(0.14, 0.08, 0, 0.08, 1.15);
+
+  public lElbow = makeNode(-0.28, 1.08, 0, 0.065, 0.7);
+  public lHand = makeNode(-0.31, 0.82, 0, 0.06, 0.6);
+  public rElbow = makeNode(0.28, 1.08, 0, 0.065, 0.7);
+  public rHand = makeNode(0.31, 0.82, 0, 0.06, 0.6);
+
+  public allNodes: PhysicsNode[] = [
+    this.pelvis,
+    this.chest,
+    this.head,
+    this.lKnee,
+    this.lFoot,
+    this.rKnee,
+    this.rFoot,
+    this.lElbow,
+    this.lHand,
+    this.rElbow,
+    this.rHand,
+  ];
+
+  public facingYaw = 0;
+  public ragdollMode = false;
+  public grounded = true;
+  public wasGrounded = true;
+  public groundY = 0;
+  public jumpTimer = 0;
+  public minVelY = 0;
+  public landingSquash = 0;
+  public landingSide: -1 | 0 | 1 = 0;
+  public landingBalanceTimer = 0;
+  public landingTier: 0 | 1 | 2 | 3 = 0;
+  public landingTimer = 0;
+  public landingDuration = 0;
+  public landingImpactVel = 0;
+  public hitStun = 0;
+  public getUpBlend = 1.0;
+  public autoRecoverEligible = false;
+  public autoRecoverTimer = 0;
+  public slipOffTimer = 0;
+  public slipStartGroundY = 0;
+  public isJumpAirborne = false;
+  public stumbleTimer = 0;
+  public airTime = 0;
+  public airFlailIntensity = 0;
+  public slipDir = new THREE.Vector3();
+  public lastImpactTime = 0;
+
+  public anchors: RigAnchors = {
+    fwd: new THREE.Vector3(0, 0, 1),
+    right: new THREE.Vector3(1, 0, 0),
+    lHip: new THREE.Vector3(),
+    rHip: new THREE.Vector3(),
+    lShoulder: new THREE.Vector3(),
+    rShoulder: new THREE.Vector3(),
+  };
+
+  private _pRight = new THREE.Vector3();
+  private _sRight = new THREE.Vector3();
+
+  public updateAnchors(pelvisTwist: number, shoulderTwist: number, pelvicList: number): RigAnchors {
+    this.anchors.fwd.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
+    this.anchors.right.set(Math.cos(this.facingYaw), 0, -Math.sin(this.facingYaw));
+
+    const pYaw = this.facingYaw + pelvisTwist;
+    this._pRight.set(Math.cos(pYaw), 0, -Math.sin(pYaw));
+    this.anchors.lHip
+      .copy(this.pelvis.pos)
+      .addScaledVector(this._pRight, -DEFAULT_ANTHROPOMETRY.hipHalfWidth);
+    this.anchors.lHip.y += pelvicList;
+    this.anchors.rHip
+      .copy(this.pelvis.pos)
+      .addScaledVector(this._pRight, DEFAULT_ANTHROPOMETRY.hipHalfWidth);
+    this.anchors.rHip.y -= pelvicList;
+
+    const sYaw = this.facingYaw + shoulderTwist;
+    this._sRight.set(Math.cos(sYaw), 0, -Math.sin(sYaw));
+    this.anchors.lShoulder
+      .copy(this.chest.pos)
+      .addScaledVector(this._sRight, -DEFAULT_ANTHROPOMETRY.shoulderHalfWidth);
+    this.anchors.rShoulder
+      .copy(this.chest.pos)
+      .addScaledVector(this._sRight, DEFAULT_ANTHROPOMETRY.shoulderHalfWidth);
+
+    return this.anchors;
+  }
+
+  public resetAt(x: number, y: number, z: number, yaw = 0): void {
+    this.ragdollMode = false;
+    this.getUpBlend = 1.0;
+    this.hitStun = 0;
+    this.landingSquash = 0;
+    this.landingBalanceTimer = 0;
+    this.landingSide = 0;
+    this.landingTier = 0;
+    this.landingTimer = 0;
+    this.landingDuration = 0;
+    this.landingImpactVel = 0;
+    this.autoRecoverEligible = false;
+    this.autoRecoverTimer = 0;
+    this.slipOffTimer = 0;
+    this.slipStartGroundY = y;
+    this.isJumpAirborne = false;
+    this.stumbleTimer = 0;
+    this.airTime = 0;
+    this.airFlailIntensity = 0;
+    this.slipDir.set(0, 0, 0);
+    this.jumpTimer = 0;
+    this.minVelY = 0;
+    this.grounded = true;
+    this.wasGrounded = true;
+    this.facingYaw = yaw;
+
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+
+    this.pelvis.pos.set(x, y + 0.93, z);
+    this.chest.pos.set(x, y + 1.33, z);
+    this.head.pos.set(x, y + 1.63, z);
+
+    this.lKnee.pos.set(x - rightX * 0.135, y + 0.51, z - rightZ * 0.135);
+    this.lFoot.pos.set(x - rightX * 0.135, y + 0.08, z - rightZ * 0.135);
+    this.rKnee.pos.set(x + rightX * 0.135, y + 0.51, z + rightZ * 0.135);
+    this.rFoot.pos.set(x + rightX * 0.135, y + 0.08, z + rightZ * 0.135);
+
+    this.lElbow.pos.set(x - rightX * 0.25, y + 1.06, z - rightZ * 0.25);
+    this.lHand.pos.set(x - rightX * 0.27, y + 0.80, z - rightZ * 0.27);
+    this.rElbow.pos.set(x + rightX * 0.25, y + 1.06, z + rightZ * 0.25);
+    this.rHand.pos.set(x + rightX * 0.27, y + 0.80, z + rightZ * 0.27);
+
+    for (let i = 0; i < this.allNodes.length; i++) {
+      this.allNodes[i].vel.set(0, 0, 0);
+      this.allNodes[i].prevPos.copy(this.allNodes[i].pos);
+    }
+    this.updateAnchors(0, 0, 0);
+  }
+
+  public pivotLimbsAroundPelvis(
+    deltaYaw: number,
+    leftSwingStart: THREE.Vector3 | null,
+    rightSwingStart: THREE.Vector3 | null
+  ): void {
+    if (Math.abs(deltaYaw) <= 1e-4) return;
+    _pivotQ.setFromAxisAngle(_upAxis, deltaYaw * 0.85);
+    const pivotNodes = [this.lElbow, this.lHand, this.rElbow, this.rHand, this.lKnee, this.rKnee];
+    for (let i = 0; i < pivotNodes.length; i++) {
+      pivotNodes[i].pos.sub(this.pelvis.pos).applyQuaternion(_pivotQ).add(this.pelvis.pos);
+      pivotNodes[i].vel.applyQuaternion(_pivotQ);
+    }
+
+    _footPivotQ.setFromAxisAngle(_upAxis, deltaYaw * 0.55);
+    if (leftSwingStart) {
+      leftSwingStart.sub(this.pelvis.pos).applyQuaternion(_footPivotQ).add(this.pelvis.pos);
+    }
+    if (rightSwingStart) {
+      rightSwingStart.sub(this.pelvis.pos).applyQuaternion(_footPivotQ).add(this.pelvis.pos);
+    }
+  }
+
+  public applyActiveLocomotionForces(
+    dt: number,
+    gravity: number,
+    stiffness: number,
+    desiredVx: number,
+    desiredVz: number,
+    gaitOut: GaitFrameOutput,
+    lFootTarget: THREE.Vector3,
+    lFootVel: THREE.Vector3,
+    lKneeTarget: THREE.Vector3,
+    lKneeVel: THREE.Vector3,
+    rFootTarget: THREE.Vector3,
+    rFootVel: THREE.Vector3,
+    rKneeTarget: THREE.Vector3,
+    rKneeVel: THREE.Vector3
+  ): void {
+    const stiff = stiffness * (0.32 + 0.68 * this.getUpBlend);
+
+    // Gravity compensation when grounded so PD springs track target heights accurately
+    if (this.grounded) {
+      for (let i = 0; i < this.allNodes.length; i++) {
+        this.allNodes[i].vel.y += gravity * dt * Math.min(1.0, stiff);
+      }
+    }
+
+    if (gaitOut.mantleActive) {
+      applySpringForce(
+        this.pelvis.pos,
+        this.pelvis.vel,
+        gaitOut.mantleTargetPelvis,
+        _torsoVel.set(0, gaitOut.targetPelvisVelY, 0),
+        440 * stiff,
+        28,
+        dt
+      );
+    } else {
+      let accel = this.grounded ? 15.5 * stiff : 4.6 * stiff * (1 - 0.72 * this.airFlailIntensity);
+      if (this.hitStun > 0) accel *= 0.18;
+      else if (this.stumbleTimer > 0 && Math.abs(desiredVx) + Math.abs(desiredVz) < 0.1) accel *= 0.24;
+      const blend = Math.min(1, accel * dt);
+      this.pelvis.vel.x += (desiredVx - this.pelvis.vel.x) * blend;
+      this.pelvis.vel.z += (desiredVz - this.pelvis.vel.z) * blend;
+
+      if (this.grounded) {
+        const pyErr = gaitOut.targetPelvisY - this.pelvis.pos.y;
+        const pvErr = gaitOut.targetPelvisVelY - this.pelvis.vel.y;
+        this.pelvis.vel.y += (pyErr * 340 * stiff + pvErr * 22) * dt;
+      }
+    }
+
+    const postureGain =
+      (this.hitStun > 0
+        ? 0.30
+        : this.grounded
+          ? this.stumbleTimer > 0
+            ? 0.88
+            : 1.0
+          : Math.max(0.74, 1.0 - this.airFlailIntensity * 0.22)) *
+      (0.4 + 0.6 * this.getUpBlend);
+    // Feed real vertical velocity so torso/chest/head climb smoothly WITH pelvis on ramps & stairs!
+    _torsoVel.set(this.pelvis.vel.x, this.pelvis.vel.y, this.pelvis.vel.z);
+
+    _chestTarget.copy(this.pelvis.pos).add(gaitOut.chestOffset);
+    applySpringForce(this.chest.pos, this.chest.vel, _chestTarget, _torsoVel, 390 * stiff * postureGain, 28 * postureGain, dt);
+
+    _headTarget.copy(this.chest.pos).add(gaitOut.headOffset);
+    applySpringForce(this.head.pos, this.head.vel, _headTarget, _torsoVel, 330 * stiff * postureGain, 24 * postureGain, dt);
+
+    // Feet & Knees PD tracking with target velocity feedforward
+    const legGain = gaitOut.mantleActive ? 1.15 : 1.0;
+    applySpringForce(this.lFoot.pos, this.lFoot.vel, lFootTarget, lFootVel, 480 * stiff * legGain, 32, dt);
+    applySpringForce(this.lKnee.pos, this.lKnee.vel, lKneeTarget, lKneeVel, 370 * stiff * legGain, 26, dt);
+    applySpringForce(this.rFoot.pos, this.rFoot.vel, rFootTarget, rFootVel, 480 * stiff * legGain, 32, dt);
+    applySpringForce(this.rKnee.pos, this.rKnee.vel, rKneeTarget, rKneeVel, 370 * stiff * legGain, 26, dt);
+
+    // Arms (stronger stiffness when bearing weight on a climb ledge or wall-bracing)
+    const lArmStiff = gaitOut.mantleActive || gaitOut.lHandContactActive ? 1.65 : 1.0;
+    const rArmStiff = gaitOut.mantleActive || gaitOut.rHandContactActive ? 1.65 : 1.0;
+    const armVelRef = gaitOut.mantleActive ? _v1.set(0, 0, 0) : _torsoVel;
+
+    applySpringForce(this.lElbow.pos, this.lElbow.vel, gaitOut.lElbowTarget, armVelRef, 235 * stiff * postureGain * lArmStiff, 19 * postureGain, dt);
+    applySpringForce(this.lHand.pos, this.lHand.vel, gaitOut.lHandTarget, armVelRef, 220 * stiff * postureGain * lArmStiff, 18 * postureGain, dt);
+    applySpringForce(this.rElbow.pos, this.rElbow.vel, gaitOut.rElbowTarget, armVelRef, 235 * stiff * postureGain * rArmStiff, 19 * postureGain, dt);
+    applySpringForce(this.rHand.pos, this.rHand.vel, gaitOut.rHandTarget, armVelRef, 220 * stiff * postureGain * rArmStiff, 18 * postureGain, dt);
+  }
+
+  public integrateAndSolve(
+    dt: number,
+    gravity: number,
+    world: CollisionWorld,
+    pelvisTwist: number,
+    shoulderTwist: number,
+    pelvicList: number,
+    nowMs: number,
+    onImpact?: (intensity: number) => void,
+    lSwinging = false,
+    rSwinging = false
+  ): void {
+    // Apply gravity and subtle aerodynamic damping, then integrate positions
+    const airDamp = Math.max(0, 1 - 0.35 * dt);
+    for (let i = 0; i < this.allNodes.length; i++) {
+      const n = this.allNodes[i];
+      n.vel.y -= gravity * dt;
+      n.vel.multiplyScalar(airDamp);
+      if (n.vel.lengthSq() > 1225) {
+        n.vel.setLength(35);
+      }
+      n.pos.addScaledVector(n.vel, dt);
+      n.prevPos.copy(n.pos);
+    }
+
+    const iterations = 6;
+    const lShinR = !this.ragdollMode && lSwinging ? 0.042 : 0.065;
+    const rShinR = !this.ragdollMode && rSwinging ? 0.042 : 0.065;
+
+    for (let iter = 0; iter < iterations; iter++) {
+      this.solveDistance(this.pelvis, this.chest, DEFAULT_ANTHROPOMETRY.spineLen, 0.96);
+      this.solveDistance(this.chest, this.head, DEFAULT_ANTHROPOMETRY.neckLen, 0.96);
+
+      const anchors = this.updateAnchors(pelvisTwist, shoulderTwist, pelvicList);
+      this.solveAnchorDistance(anchors.lHip, this.lKnee, DEFAULT_ANTHROPOMETRY.thighLen, 0.96);
+      this.solveDistance(this.lKnee, this.lFoot, DEFAULT_ANTHROPOMETRY.shinLen, 0.96);
+
+      this.solveAnchorDistance(anchors.rHip, this.rKnee, DEFAULT_ANTHROPOMETRY.thighLen, 0.96);
+      this.solveDistance(this.rKnee, this.rFoot, DEFAULT_ANTHROPOMETRY.shinLen, 0.96);
+
+      this.solveAnchorDistance(anchors.lShoulder, this.lElbow, DEFAULT_ANTHROPOMETRY.upperArmLen, 0.92);
+      this.solveDistance(this.lElbow, this.lHand, DEFAULT_ANTHROPOMETRY.forearmLen, 0.92);
+
+      this.solveAnchorDistance(anchors.rShoulder, this.rElbow, DEFAULT_ANTHROPOMETRY.upperArmLen, 0.92);
+      this.solveDistance(this.rElbow, this.rHand, DEFAULT_ANTHROPOMETRY.forearmLen, 0.92);
+
+      // Anatomical hinge / cone constraints (prevent backward knee bending & extreme spine inversion)
+      this.constrainKneeHinge(anchors.lHip, this.lKnee, this.lFoot, anchors.fwd);
+      this.constrainKneeHinge(anchors.rHip, this.rKnee, this.rFoot, anchors.fwd);
+      this.constrainElbowHinge(anchors.lShoulder, this.lElbow, this.lHand, anchors.fwd);
+      this.constrainElbowHinge(anchors.rShoulder, this.rElbow, this.rHand, anchors.fwd);
+      if (this.ragdollMode) {
+        this.constrainSpineCone(this.pelvis, this.chest, this.head);
+      }
+
+      // Self-collisions
+      this.pushOutOfSegment(this.lElbow, this.pelvis.pos, this.chest.pos, 0.175);
+      this.pushOutOfSegment(this.lHand, this.pelvis.pos, this.chest.pos, 0.175);
+      this.pushOutOfSegment(this.rElbow, this.pelvis.pos, this.chest.pos, 0.175);
+      this.pushOutOfSegment(this.rHand, this.pelvis.pos, this.chest.pos, 0.175);
+
+      this.separateNodes(this.head, this.lHand, 0.22);
+      this.separateNodes(this.head, this.rHand, 0.22);
+      this.separateNodes(this.lKnee, this.rKnee, 0.22);
+      this.separateNodes(this.lFoot, this.rFoot, 0.20);
+      this.separateSegmentMid(anchors.lHip, this.lKnee, anchors.rHip, this.rKnee, 0.19);
+      this.separateSegmentMid(this.lKnee.pos, this.lFoot, this.rKnee.pos, this.rFoot, 0.18);
+      this.separateNodes(this.lHand, this.rHand, 0.15);
+
+      // World OBB sphere constraints
+      for (let i = 0; i < this.allNodes.length; i++) {
+        const n = this.allNodes[i];
+        world.resolveSphere(n.pos, null, n.r, 0.1, 0.85);
+      }
+
+      // Mid-shin capsule collision against stairs/edges so shins never slice through step nosings
+      this.resolveMidSegmentWorld(this.lKnee, this.lFoot, lShinR, world);
+      this.resolveMidSegmentWorld(this.rKnee, this.rFoot, rShinR, world);
+    }
+
+    // Velocity reconciliation & restitution
+    const invDt = 1 / Math.max(1e-4, dt);
+    for (let i = 0; i < this.allNodes.length; i++) {
+      const n = this.allNodes[i];
+      _v1.copy(n.pos).sub(n.prevPos).multiplyScalar(invDt);
+      n.vel.addScaledVector(_v1, 0.62);
+
+      const isActiveFoot = !this.ragdollMode && (n === this.lFoot || n === this.rFoot);
+      const fric = isActiveFoot ? (this.slipOffTimer > 0 ? 0.18 : 0.992) : 0.80;
+      const hit = world.resolveSphere(n.pos, n.vel, n.r, 0.12, fric, _hitNormal);
+      if (hit && n.vel.lengthSq() > 20 && nowMs - this.lastImpactTime > 120) {
+        this.lastImpactTime = nowMs;
+        onImpact?.(n.vel.length() * 0.24);
+      }
+    }
+
+    // Update get-up blend
+    if (!this.ragdollMode && this.getUpBlend < 1.0) {
+      this.getUpBlend = dampValue(this.getUpBlend, 1.0, 5.5, dt);
+      if (this.getUpBlend > 0.995) this.getUpBlend = 1.0;
+    }
+  }
+
+  private resolveMidSegmentWorld(a: PhysicsNode, b: PhysicsNode, radius: number, world: CollisionWorld): void {
+    _midA.copy(a.pos).add(b.pos).multiplyScalar(0.5);
+    _midB.copy(_midA);
+    if (world.resolveSphere(_midA, null, radius, 0.05, 0.9)) {
+      _diff.copy(_midA).sub(_midB);
+      a.pos.addScaledVector(_diff, 0.5);
+      b.pos.addScaledVector(_diff, 0.5);
+    }
+  }
+
+  private constrainKneeHinge(
+    hipPos: THREE.Vector3,
+    knee: PhysicsNode,
+    foot: PhysicsNode,
+    bodyFwd: THREE.Vector3
+  ): void {
+    _legAxis.copy(foot.pos).sub(hipPos);
+    const lenSq = _legAxis.lengthSq();
+    if (lenSq < 1e-5) return;
+    _legAxis.divideScalar(Math.sqrt(lenSq));
+
+    _v1.copy(knee.pos).sub(hipPos);
+    const projLen = _v1.dot(_legAxis);
+    _proj.copy(hipPos).addScaledVector(_legAxis, projLen);
+    _bend.copy(knee.pos).sub(_proj);
+
+    // Ensure knee bends forward relative to body forward (never backward hyperextension)
+    const fwdDot = _bend.dot(bodyFwd);
+    if (!this.ragdollMode && fwdDot < 0.01) {
+      knee.pos.addScaledVector(bodyFwd, (0.01 - fwdDot) * 0.7);
+    } else if (this.ragdollMode && fwdDot < -0.04) {
+      knee.pos.addScaledVector(bodyFwd, (-0.04 - fwdDot) * 0.55);
+    }
+  }
+
+  private constrainElbowHinge(
+    shoulderPos: THREE.Vector3,
+    elbow: PhysicsNode,
+    hand: PhysicsNode,
+    bodyFwd: THREE.Vector3
+  ): void {
+    _armAxis.copy(hand.pos).sub(shoulderPos);
+    const lenSq = _armAxis.lengthSq();
+    if (lenSq < 1e-5) return;
+    _armAxis.divideScalar(Math.sqrt(lenSq));
+
+    _v1.copy(elbow.pos).sub(shoulderPos);
+    const projLen = _v1.dot(_armAxis);
+    _proj.copy(shoulderPos).addScaledVector(_armAxis, projLen);
+    _bend.copy(elbow.pos).sub(_proj);
+
+    // Elbows bend backward (negative dot with bodyFwd)
+    const fwdDot = _bend.dot(bodyFwd);
+    if (fwdDot > 0.03) {
+      elbow.pos.addScaledVector(bodyFwd, (0.03 - fwdDot) * 0.55);
+    }
+  }
+
+  private constrainSpineCone(pelvis: PhysicsNode, chest: PhysicsNode, head: PhysicsNode): void {
+    // Keep neck from folding completely backward into spine
+    _v1.copy(chest.pos).sub(pelvis.pos);
+    _v2.copy(head.pos).sub(chest.pos);
+    const l1 = _v1.length();
+    const l2 = _v2.length();
+    if (l1 > 1e-4 && l2 > 1e-4) {
+      _v1.divideScalar(l1);
+      _v2.divideScalar(l2);
+      const dot = _v1.dot(_v2);
+      if (dot < 0.35) {
+        // Nudge head softly toward spine continuation cone
+        head.pos.addScaledVector(_v1, (0.35 - dot) * l2 * 0.45);
+      }
+    }
+  }
+
+  private solveDistance(a: PhysicsNode, b: PhysicsNode, restLen: number, stiffness: number): void {
+    _diff.copy(b.pos).sub(a.pos);
+    const len = _diff.length();
+    if (len < 1e-6) return;
+    const wSum = a.invMass + b.invMass;
+    if (wSum < 1e-6) return;
+    const corr = ((len - restLen) / len) * stiffness;
+    a.pos.addScaledVector(_diff, corr * (a.invMass / wSum));
+    b.pos.addScaledVector(_diff, -corr * (b.invMass / wSum));
+  }
+
+  private solveAnchorDistance(anchorPos: THREE.Vector3, node: PhysicsNode, restLen: number, stiffness: number): void {
+    _diff.copy(node.pos).sub(anchorPos);
+    const len = _diff.length();
+    if (len < 1e-6) return;
+    const corr = ((len - restLen) / len) * stiffness;
+    node.pos.addScaledVector(_diff, -corr);
+  }
+
+  private pushOutOfSegment(node: PhysicsNode, segA: THREE.Vector3, segB: THREE.Vector3, segRadius: number): void {
+    _v1.copy(segB).sub(segA);
+    const lenSq = _v1.lengthSq();
+    if (lenSq < 1e-6) return;
+    const t = Math.max(0, Math.min(1, _v2.copy(node.pos).sub(segA).dot(_v1) / lenSq));
+    _closest.copy(segA).addScaledVector(_v1, t);
+    _diff.copy(node.pos).sub(_closest);
+    const dist = _diff.length();
+    const minD = node.r + segRadius;
+    if (dist < minD) {
+      if (dist > 1e-5) {
+        node.pos.addScaledVector(_diff, (minD - dist) / dist);
+      } else {
+        node.pos.x += minD;
+      }
+    }
+  }
+
+  private separateNodes(a: PhysicsNode, b: PhysicsNode, minDist: number): void {
+    _diff.copy(b.pos).sub(a.pos);
+    const dist = _diff.length();
+    if (dist < minDist && dist > 1e-5) {
+      const push = (minDist - dist) / dist;
+      const wSum = a.invMass + b.invMass;
+      a.pos.addScaledVector(_diff, -push * (a.invMass / wSum));
+      b.pos.addScaledVector(_diff, push * (b.invMass / wSum));
+    }
+  }
+
+  private separateSegmentMid(
+    a1: THREE.Vector3,
+    a2Node: PhysicsNode,
+    b1: THREE.Vector3,
+    b2Node: PhysicsNode,
+    minDist: number
+  ): void {
+    _midA.copy(a1).add(a2Node.pos).multiplyScalar(0.5);
+    _midB.copy(b1).add(b2Node.pos).multiplyScalar(0.5);
+    _diff.copy(_midB).sub(_midA);
+    const dist = _diff.length();
+    if (dist < minDist && dist > 1e-5) {
+      const push = ((minDist - dist) / dist) * 0.6;
+      a2Node.pos.addScaledVector(_diff, -push);
+      b2Node.pos.addScaledVector(_diff, push);
+    }
+  }
+}

@@ -1,0 +1,1767 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Процедурний регдол з капсул — Three.js</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0b101b;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+    #canvas-container {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    input[type="range"] {
+      accent-color: #38bdf8;
+    }
+    .glass-panel {
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .thin-scroll::-webkit-scrollbar {
+      width: 4px;
+    }
+    .thin-scroll::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body class="text-slate-100">
+  <div id="canvas-container"></div>
+
+  <!-- Top Bar: Responsive HUD + Controls (no overlap on mobile) -->
+  <div class="fixed top-2.5 left-2.5 right-2.5 z-20 flex flex-wrap items-start justify-between gap-2 pointer-events-none">
+    <div class="flex flex-col gap-1.5 w-full sm:w-auto sm:max-w-xs">
+      <div class="glass-panel rounded-xl px-3 py-2 shadow-xl pointer-events-auto">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span id="state-dot" class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0 shadow-[0_0_8px_#34d399]"></span>
+            <h1 class="text-sm font-semibold tracking-tight truncate">Капсульний регдол</h1>
+          </div>
+          <span id="state-badge" class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 shrink-0">
+            Стоїть
+          </span>
+        </div>
+        <div class="mt-1.5 flex items-center justify-between text-[11px] text-slate-400 gap-2">
+          <span>Швидкість: <strong id="hud-speed" class="text-slate-200 font-medium">0.0 м/с</strong></span>
+          <span>Висота: <strong id="hud-height" class="text-slate-200 font-medium">0.0 м</strong></span>
+          <button id="btn-sound" type="button" title="Увімкнути/вимкнути звук"
+            class="px-2 py-0.5 rounded-md bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 transition text-[11px]">
+            🔊 Звук
+          </button>
+        </div>
+      </div>
+
+      <!-- Quick Teleport / Test Courses -->
+      <div class="glass-panel rounded-xl p-1.5 shadow-xl pointer-events-auto flex flex-wrap gap-1">
+        <button type="button" data-tp="stairs" class="tp-btn px-2 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 text-sky-200 border border-sky-400/30 text-[11px] font-medium transition">
+          Сходи
+        </button>
+        <button type="button" data-tp="steep" class="tp-btn px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium transition">
+          Круті сходи
+        </button>
+        <button type="button" data-tp="ramp" class="tp-btn px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium transition">
+          Пандус
+        </button>
+        <button type="button" data-tp="bumps" class="tp-btn px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium transition">
+          Поріжки
+        </button>
+        <button type="button" data-tp="beam" class="tp-btn px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium transition">
+          Місток
+        </button>
+        <button type="button" data-tp="center" class="tp-btn px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium transition">
+          Центр
+        </button>
+      </div>
+    </div>
+
+    <!-- Top-right: Settings Toggle & Collapsible Tuning Panel -->
+    <div class="flex flex-col items-end gap-2 ml-auto pointer-events-auto">
+      <div class="flex items-center gap-1.5">
+        <button id="btn-sweeper" type="button"
+          class="glass-panel px-2.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-medium text-slate-200 hover:bg-slate-800/90 transition shadow-lg">
+          🌀 Вертушка: Вимк
+        </button>
+        <button id="btn-toggle-panel" type="button"
+          class="glass-panel px-2.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-medium text-slate-200 hover:bg-slate-800/90 transition shadow-lg">
+          ⚙️ Налаштування
+        </button>
+      </div>
+
+    <div id="settings-panel" class="hidden glass-panel rounded-xl p-3.5 w-64 sm:w-72 shadow-2xl thin-scroll max-h-[70vh] overflow-y-auto">
+      <div class="flex items-center justify-between pb-2 mb-2.5 border-b border-slate-700/60">
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Параметри фізики та ходьби</span>
+      </div>
+
+      <div class="space-y-3 text-xs">
+        <div>
+          <div class="flex justify-between mb-1">
+            <span class="text-slate-300">Швидкість ходьби</span>
+            <span id="val-speed" class="text-sky-300 font-medium">3.4</span>
+          </div>
+          <input id="slider-speed" type="range" min="1.5" max="6.5" step="0.1" value="3.4" class="w-full h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+        </div>
+
+        <div>
+          <div class="flex justify-between mb-1">
+            <span class="text-slate-300">Висота кроку (для сходів)</span>
+            <span id="val-step" class="text-sky-300 font-medium">0.22 м</span>
+          </div>
+          <input id="slider-step" type="range" min="0.12" max="0.55" step="0.02" value="0.22" class="w-full h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+        </div>
+
+        <div>
+          <div class="flex justify-between mb-1">
+            <span class="text-slate-300">Жорсткість балансу</span>
+            <span id="val-stiffness" class="text-sky-300 font-medium">100%</span>
+          </div>
+          <input id="slider-stiffness" type="range" min="0.15" max="1.5" step="0.05" value="1.0" class="w-full h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+        </div>
+
+        <div>
+          <div class="flex justify-between mb-1">
+            <span class="text-slate-300">Гравітація</span>
+            <span id="val-gravity" class="text-sky-300 font-medium">18.0</span>
+          </div>
+          <input id="slider-gravity" type="range" min="6" max="30" step="0.5" value="18.0" class="w-full h-1.5 bg-slate-700 rounded-lg cursor-pointer" />
+        </div>
+
+        <div class="pt-2 border-t border-slate-700/60 flex flex-col gap-1.5">
+          <button id="btn-reset-world" type="button"
+            class="w-full py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600/60 font-medium transition">
+            Скинути куби та м'ячі
+          </button>
+        </div>
+
+        <div class="pt-2 border-t border-slate-700/60 text-[11px] text-slate-400 leading-relaxed">
+          <p><strong class="text-slate-200">WASD / Стрілки</strong> — ходьба</p>
+          <p><strong class="text-slate-200">Shift</strong> — біг, <strong class="text-slate-200">Пробіл</strong> — стрибок</p>
+          <p><strong class="text-slate-200">R</strong> — впасти / встати (регдол)</p>
+          <p><strong class="text-slate-200">F</strong> — кинути м'яч у персонажа</p>
+          <p><strong class="text-slate-200">Миша / Палець</strong> — обертати камеру</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  </div>
+
+  <!-- Bottom-left: Virtual Joystick (for touch & mouse) -->
+  <div id="joystick-zone" class="fixed bottom-4 left-4 z-20 w-28 h-28 rounded-full glass-panel flex items-center justify-center touch-none cursor-pointer shadow-xl">
+    <div class="w-12 h-12 rounded-full border border-slate-600/50 pointer-events-none flex items-center justify-center">
+      <div id="joystick-knob" class="w-10 h-10 rounded-full bg-sky-400/80 shadow-[0_0_14px_rgba(56,189,248,0.5)] border border-sky-200/70 transition-transform duration-75"></div>
+    </div>
+  </div>
+
+  <!-- Bottom-right: Action Buttons -->
+  <div class="fixed bottom-4 right-4 z-20 flex flex-col sm:flex-row gap-2 items-end">
+    <button id="btn-ball" type="button"
+      class="glass-panel px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-amber-200 hover:bg-amber-500/20 border border-amber-400/30 shadow-lg active:scale-95 transition">
+      ☄️ М'яч (F)
+    </button>
+    <button id="btn-ragdoll" type="button"
+      class="glass-panel px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-rose-200 hover:bg-rose-500/25 border border-rose-400/35 shadow-lg active:scale-95 transition">
+      🤸 Регдол (R)
+    </button>
+    <button id="btn-jump" type="button"
+      class="glass-panel px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-emerald-200 hover:bg-emerald-500/25 border border-emerald-400/35 shadow-lg active:scale-95 transition">
+      ⬆️ Стрибок
+    </button>
+  </div>
+
+  <script>
+    window.onload = function () {
+      // ==========================================
+      // 1. WEB AUDIO SYNTHESIZER (Footsteps & Impacts)
+      // ==========================================
+      let audioCtx = null;
+      let soundEnabled = true;
+
+      function ensureAudio() {
+        if (!soundEnabled) return null;
+        if (!audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) audioCtx = new AC();
+        }
+        if (audioCtx && audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+      }
+
+      function playStepSound(strength = 0.5) {
+        const ctx = ensureAudio();
+        if (!ctx || !soundEnabled) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(115 + Math.random() * 25, now);
+        osc.frequency.exponentialRampToValueAtTime(42, now + 0.065);
+        gain.gain.setValueAtTime(0.08 * strength, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.075);
+      }
+
+      function playImpactSound(intensity = 1.0) {
+        const ctx = ensureAudio();
+        if (!ctx || !soundEnabled) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(95 + Math.random() * 35, now);
+        osc.frequency.exponentialRampToValueAtTime(28, now + 0.14);
+        const vol = Math.min(0.22, 0.06 * intensity);
+        gain.gain.setValueAtTime(vol, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.16);
+      }
+
+      function playJumpSound() {
+        const ctx = ensureAudio();
+        if (!ctx || !soundEnabled) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(180, now);
+        osc.frequency.exponentialRampToValueAtTime(340, now + 0.11);
+        gain.gain.setValueAtTime(0.07, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.13);
+      }
+
+      // ==========================================
+      // 2. THREE.JS SCENE SETUP
+      // ==========================================
+      const container = document.getElementById('canvas-container');
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x0b101b);
+      scene.fog = new THREE.FogExp2(0x0b101b, 0.022);
+
+      const camera = new THREE.PerspectiveCamera(55, container.clientWidth / container.clientHeight, 0.1, 120);
+      const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+      renderer.setSize(container.clientWidth, container.clientHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      container.appendChild(renderer.domElement);
+
+      window.addEventListener('resize', () => {
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      });
+
+      const hemiLight = new THREE.HemisphereLight(0xbae6fd, 0x1e293b, 0.68);
+      scene.add(hemiLight);
+
+      const dirLight = new THREE.DirectionalLight(0xffffff, 1.05);
+      dirLight.position.set(14, 24, 16);
+      dirLight.castShadow = true;
+      dirLight.shadow.mapSize.width = 2048;
+      dirLight.shadow.mapSize.height = 2048;
+      dirLight.shadow.camera.near = 2;
+      dirLight.shadow.camera.far = 70;
+      const d = 22;
+      dirLight.shadow.camera.left = -d;
+      dirLight.shadow.camera.right = d;
+      dirLight.shadow.camera.top = d;
+      dirLight.shadow.camera.bottom = -d;
+      dirLight.shadow.bias = -0.0005;
+      scene.add(dirLight);
+
+      const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.35);
+      rimLight.position.set(-12, 8, -14);
+      scene.add(rimLight);
+
+      const grid = new THREE.GridHelper(60, 60, 0x334155, 0x1e293b);
+      grid.position.y = 0.01;
+      scene.add(grid);
+
+      // ==========================================
+      // 3. OBB COLLIDERS & TEST ARENA
+      // ==========================================
+      const colliders = [];
+
+      function createBoxObstacle(cx, cy, cz, sx, sy, sz, color, rx = 0, ry = 0, rz = 0) {
+        const geo = new THREE.BoxGeometry(sx, sy, sz);
+        const mat = new THREE.MeshStandardMaterial({
+          color,
+          roughness: 0.72,
+          metalness: 0.08
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(cx, cy, cz);
+        mesh.rotation.set(rx, ry, rz);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        scene.add(mesh);
+
+        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz));
+        const invQ = q.clone().invert();
+        const obb = {
+          pos: new THREE.Vector3(cx, cy, cz),
+          half: new THREE.Vector3(sx * 0.5, sy * 0.5, sz * 0.5),
+          quat: q,
+          invQuat: invQ,
+          mesh
+        };
+        colliders.push(obb);
+        return obb;
+      }
+
+      // Main floor
+      createBoxObstacle(0, -0.5, 0, 60, 1.0, 60, 0x162032);
+
+      // 1) Gentle Stairs
+      const stairCount = 10;
+      const stepW = 4.2;
+      const stepH = 0.20;
+      const stepD = 0.55;
+      for (let i = 0; i < stairCount; i++) {
+        const h = (i + 1) * stepH;
+        const z = -4.0 - i * stepD;
+        createBoxObstacle(0, h * 0.5, z, stepW, h, stepD, i % 2 === 0 ? 0x2b3c58 : 0x334868);
+      }
+      createBoxObstacle(0, (stairCount * stepH) * 0.5, -4.0 - stairCount * stepD - 1.5, stepW, stairCount * stepH, 3.0, 0x25354d);
+
+      // 2) Steep Stairs
+      const steepCount = 8;
+      const steepH = 0.30;
+      const steepD = 0.45;
+      for (let i = 0; i < steepCount; i++) {
+        const h = (i + 1) * steepH;
+        const z = -4.0 - i * steepD;
+        createBoxObstacle(6.5, h * 0.5, z, 3.2, h, steepD, i % 2 === 0 ? 0x475569 : 0x3b485b);
+      }
+      createBoxObstacle(6.5, (steepCount * steepH) * 0.5, -4.0 - steepCount * steepD - 1.2, 3.2, steepCount * steepH, 2.4, 0x334155);
+
+      // 3) Ramp
+      createBoxObstacle(-6.5, 0.95, -6.5, 3.4, 0.3, 7.5, 0x0f766e, 0.28, 0, 0);
+      createBoxObstacle(-6.5, 1.0, -11.4, 3.4, 2.0, 2.8, 0x115e59);
+
+      // 4) Stepping Stones / Bumps
+      const bumpCoords = [
+        [-4.5, 0.14, 5.0, 1.8, 0.28, 1.8],
+        [-2.2, 0.22, 6.2, 1.6, 0.44, 1.6],
+        [0.0, 0.18, 7.5, 1.8, 0.36, 1.8],
+        [2.2, 0.28, 6.0, 1.6, 0.56, 1.6],
+        [4.2, 0.16, 4.8, 1.8, 0.32, 1.8],
+        [-1.0, 0.10, 4.3, 2.2, 0.20, 1.0],
+        [1.4, 0.12, 9.2, 2.0, 0.24, 1.4]
+      ];
+      bumpCoords.forEach((b, idx) => {
+        createBoxObstacle(b[0], b[1], b[2], b[3], b[4], b[5], idx % 2 === 0 ? 0x4f46e5 : 0x6366f1);
+      });
+
+      // 5) Balance Beam
+      createBoxObstacle(7.5, 0.35, 3.5, 1.6, 0.7, 1.6, 0x92400e);
+      createBoxObstacle(7.5, 0.62, 7.5, 0.55, 0.22, 6.5, 0xd97706);
+      createBoxObstacle(7.5, 0.35, 11.5, 1.6, 0.7, 1.6, 0x92400e);
+
+      // ==========================================
+      // 4. DYNAMIC PROPS (Balls, Crates, Sweeper)
+      // ==========================================
+      const dynamicBalls = [];
+      const dynamicCrates = [];
+
+      function spawnCrates() {
+        dynamicCrates.forEach(c => scene.remove(c.mesh));
+        dynamicCrates.length = 0;
+
+        const cratePositions = [
+          [-2.0, 0.4, 2.2],
+          [2.4, 0.4, 1.8],
+          [0.2, 0.4, 3.0],
+          [2.4, 1.2, 1.8]
+        ];
+        cratePositions.forEach(([x, y, z], i) => {
+          const size = 0.7;
+          const mesh = new THREE.Mesh(
+            new THREE.BoxGeometry(size, size, size),
+            new THREE.MeshStandardMaterial({ color: i === 3 ? 0xf59e0b : 0xb45309, roughness: 0.6 })
+          );
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.position.set(x, y, z);
+          scene.add(mesh);
+          dynamicCrates.push({
+            pos: new THREE.Vector3(x, y, z),
+            vel: new THREE.Vector3(),
+            half: size * 0.5,
+            mesh
+          });
+        });
+      }
+      spawnCrates();
+
+      function throwBallAtRagdoll() {
+        ensureAudio();
+        const r = 0.26;
+        const mesh = new THREE.Mesh(
+          new THREE.SphereGeometry(r, 18, 14),
+          new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.35, metalness: 0.2 })
+        );
+        mesh.castShadow = true;
+        scene.add(mesh);
+
+        const target = ragdoll.pelvis.pos.clone().add(new THREE.Vector3(0, 0.35, 0));
+        const angle = camYaw + (Math.random() - 0.5) * 0.7;
+        const spawnPos = target.clone().add(new THREE.Vector3(Math.sin(angle) * 5.5, 1.6, Math.cos(angle) * 5.5));
+        const dir = target.clone().sub(spawnPos).normalize();
+        dir.y += 0.14;
+        dir.normalize();
+
+        mesh.position.copy(spawnPos);
+        dynamicBalls.push({
+          pos: spawnPos,
+          vel: dir.multiplyScalar(15.5),
+          r,
+          mesh,
+          life: 10
+        });
+        if (dynamicBalls.length > 12) {
+          const old = dynamicBalls.shift();
+          scene.remove(old.mesh);
+        }
+      }
+
+      let sweeperEnabled = false;
+      let sweeperAngle = 0;
+      const sweeperGroup = new THREE.Group();
+      sweeperGroup.position.set(0, 0.48, 0.5);
+      const sweeperPillar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.25, 0.3, 1.0, 16),
+        new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.5, roughness: 0.4 })
+      );
+      sweeperPillar.castShadow = true;
+      sweeperGroup.add(sweeperPillar);
+
+      const sweeperArm = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.11, 5.6, 12),
+        new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.4, emissive: 0x7f1d1d, emissiveIntensity: 0.3 })
+      );
+      sweeperArm.rotation.z = Math.PI * 0.5;
+      sweeperArm.position.y = 0.05;
+      sweeperArm.castShadow = true;
+      sweeperGroup.add(sweeperArm);
+      sweeperGroup.visible = false;
+      scene.add(sweeperGroup);
+
+      // ==========================================
+      // 5. COLLISION HELPERS (Point/Sphere vs OBB)
+      // ==========================================
+      const _v1 = new THREE.Vector3();
+      const _v2 = new THREE.Vector3();
+      const _local = new THREE.Vector3();
+      const _closest = new THREE.Vector3();
+
+      function resolveSphereOBB(pos, vel, radius, obb, restitution = 0.15, friction = 0.85) {
+        _local.copy(pos).sub(obb.pos).applyQuaternion(obb.invQuat);
+
+        const hx = obb.half.x, hy = obb.half.y, hz = obb.half.z;
+        _closest.set(
+          Math.max(-hx, Math.min(hx, _local.x)),
+          Math.max(-hy, Math.min(hy, _local.y)),
+          Math.max(-hz, Math.min(hz, _local.z))
+        );
+
+        _v1.copy(_local).sub(_closest);
+        const distSq = _v1.lengthSq();
+
+        if (distSq >= radius * radius) return false;
+
+        let localNormal = new THREE.Vector3();
+        let penetration = 0;
+
+        if (distSq > 1e-8) {
+          const dist = Math.sqrt(distSq);
+          localNormal.copy(_v1).divideScalar(dist);
+          penetration = radius - dist;
+        } else {
+          const dx = hx - Math.abs(_local.x);
+          const dy = hy - Math.abs(_local.y);
+          const dz = hz - Math.abs(_local.z);
+          if (dy <= dx && dy <= dz) {
+            localNormal.set(0, _local.y >= 0 ? 1 : -1, 0);
+            penetration = dy + radius;
+          } else if (dx <= dz) {
+            localNormal.set(_local.x >= 0 ? 1 : -1, 0, 0);
+            penetration = dx + radius;
+          } else {
+            localNormal.set(0, 0, _local.z >= 0 ? 1 : -1);
+            penetration = dz + radius;
+          }
+        }
+
+        const worldNormal = localNormal.applyQuaternion(obb.quat);
+        pos.addScaledVector(worldNormal, penetration);
+
+        if (vel) {
+          const vn = vel.dot(worldNormal);
+          if (vn < 0) {
+            vel.addScaledVector(worldNormal, -(1 + restitution) * vn);
+            _v2.copy(vel).addScaledVector(worldNormal, -vel.dot(worldNormal));
+            vel.sub(_v2).addScaledVector(_v2, friction);
+          }
+        }
+        return worldNormal;
+      }
+
+      function raycastWorld(origin, dir, maxDist) {
+        let bestT = maxDist;
+        let hitNormal = null;
+        const localOrig = new THREE.Vector3();
+        const localDir = new THREE.Vector3();
+
+        for (let i = 0; i < colliders.length; i++) {
+          const obb = colliders[i];
+          localOrig.copy(origin).sub(obb.pos).applyQuaternion(obb.invQuat);
+          localDir.copy(dir).applyQuaternion(obb.invQuat);
+
+          let tmin = 0;
+          let tmax = bestT;
+          let hitAxis = -1;
+          let hitSign = 0;
+
+          const axes = ['x', 'y', 'z'];
+          let missed = false;
+          for (let a = 0; a < 3; a++) {
+            const ax = axes[a];
+            const h = obb.half[ax];
+            const o = localOrig[ax];
+            const d = localDir[ax];
+            if (Math.abs(d) < 1e-7) {
+              if (o < -h || o > h) { missed = true; break; }
+            } else {
+              let t1 = (-h - o) / d;
+              let t2 = (h - o) / d;
+              let sign = -1;
+              if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; sign = 1; }
+              if (t1 > tmin) { tmin = t1; hitAxis = a; hitSign = sign; }
+              if (t2 < tmax) tmax = t2;
+              if (tmin > tmax) { missed = true; break; }
+            }
+          }
+
+          if (!missed && tmin >= 0 && tmin < bestT && hitAxis !== -1) {
+            bestT = tmin;
+            const ln = new THREE.Vector3();
+            ln[axes[hitAxis]] = hitSign;
+            hitNormal = ln.applyQuaternion(obb.quat);
+          }
+        }
+
+        if (hitNormal) {
+          return {
+            dist: bestT,
+            point: origin.clone().addScaledVector(dir, bestT),
+            normal: hitNormal
+          };
+        }
+        return null;
+      }
+
+      // ==========================================
+      // 6. CAPSULE RAGDOLL CHARACTER
+      // ==========================================
+      function createCapsuleMesh(radius, length, material) {
+        const group = new THREE.Group();
+        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 14), material);
+        cyl.castShadow = true;
+        cyl.receiveShadow = true;
+        group.add(cyl);
+
+        const sphGeo = new THREE.SphereGeometry(radius, 14, 10);
+        const top = new THREE.Mesh(sphGeo, material);
+        top.position.y = length * 0.5;
+        top.castShadow = true;
+        group.add(top);
+
+        const bot = new THREE.Mesh(sphGeo, material);
+        bot.position.y = -length * 0.5;
+        bot.castShadow = true;
+        group.add(bot);
+
+        scene.add(group);
+        return group;
+      }
+
+      function orientCapsule(mesh, pA, pB) {
+        mesh.position.copy(pA).add(pB).multiplyScalar(0.5);
+        const dir = _v1.copy(pB).sub(pA);
+        const len = dir.length();
+        if (len > 1e-5) {
+          dir.divideScalar(len);
+          mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+        }
+      }
+
+      const matTorso = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.45, metalness: 0.1 });
+      const matLimb = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5, metalness: 0.08 });
+      const matJoint = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.4, metalness: 0.2 });
+      const matFoot = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 });
+      const matHead = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
+      const matVisor = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2, metalness: 0.7 });
+
+      function makeNode(x, y, z, r, mass = 1.0) {
+        return {
+          pos: new THREE.Vector3(x, y, z),
+          vel: new THREE.Vector3(),
+          r,
+          mass,
+          invMass: 1 / mass
+        };
+      }
+
+      const ragdoll = {
+        pelvis: makeNode(0, 1.0, 0, 0.14, 3.0),
+        chest: makeNode(0, 1.42, 0, 0.16, 2.8),
+        head: makeNode(0, 1.74, 0, 0.15, 1.4),
+        lKnee: makeNode(-0.14, 0.58, 0, 0.085, 1.0),
+        lFoot: makeNode(-0.14, 0.14, 0, 0.08, 1.1),
+        rKnee: makeNode(0.14, 0.58, 0, 0.085, 1.0),
+        rFoot: makeNode(0.14, 0.14, 0, 0.08, 1.1),
+        lElbow: makeNode(-0.30, 1.24, 0, 0.065, 0.7),
+        lHand: makeNode(-0.34, 0.96, 0, 0.06, 0.6),
+        rElbow: makeNode(0.30, 1.24, 0, 0.065, 0.7),
+        rHand: makeNode(0.34, 0.96, 0, 0.06, 0.6),
+        facingYaw: 0,
+        ragdollMode: false,
+        grounded: true,
+        wasGrounded: true,
+        groundY: 0,
+        jumpTimer: 0,
+        minVelY: 0,
+        landingSquash: 0,
+        landingSide: 0,
+        landingBalanceTimer: 0,
+        pelvisTwist: 0,
+        shoulderTwist: 0,
+        pelvicList: 0,
+        lFootPitch: 0,
+        rFootPitch: 0,
+        hitStun: 0,
+        lastImpactTime: 0
+      };
+      const allNodes = [
+        ragdoll.pelvis, ragdoll.chest, ragdoll.head,
+        ragdoll.lKnee, ragdoll.lFoot, ragdoll.rKnee, ragdoll.rFoot,
+        ragdoll.lElbow, ragdoll.lHand, ragdoll.rElbow, ragdoll.rHand
+      ];
+
+      const meshes = {
+        spine: createCapsuleMesh(0.145, 0.36, matTorso),
+        neck: createCapsuleMesh(0.065, 0.16, matJoint),
+        lThigh: createCapsuleMesh(0.085, 0.36, matLimb),
+        lShin: createCapsuleMesh(0.072, 0.36, matJoint),
+        rThigh: createCapsuleMesh(0.085, 0.36, matLimb),
+        rShin: createCapsuleMesh(0.072, 0.36, matJoint),
+        lUpperArm: createCapsuleMesh(0.062, 0.26, matLimb),
+        lForearm: createCapsuleMesh(0.054, 0.24, matJoint),
+        rUpperArm: createCapsuleMesh(0.062, 0.26, matLimb),
+        rForearm: createCapsuleMesh(0.054, 0.24, matJoint)
+      };
+
+      const headGroup = new THREE.Group();
+      const headSphere = new THREE.Mesh(new THREE.SphereGeometry(0.155, 18, 14), matHead);
+      headSphere.castShadow = true;
+      headGroup.add(headSphere);
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.065, 0.08), matVisor);
+      visor.position.set(0, 0.02, 0.12);
+      headGroup.add(visor);
+      scene.add(headGroup);
+
+      const lFootMesh = createCapsuleMesh(0.075, 0.14, matFoot);
+      const rFootMesh = createCapsuleMesh(0.075, 0.14, matFoot);
+
+      function getRigAnchors() {
+        const fwd = new THREE.Vector3(Math.sin(ragdoll.facingYaw), 0, Math.cos(ragdoll.facingYaw));
+        const right = new THREE.Vector3(Math.cos(ragdoll.facingYaw), 0, -Math.sin(ragdoll.facingYaw));
+
+        // Pelvic yaw twist & hip drop (pelvic list)
+        const pYaw = ragdoll.facingYaw + ragdoll.pelvisTwist;
+        const pRight = new THREE.Vector3(Math.cos(pYaw), 0, -Math.sin(pYaw));
+        const lHip = ragdoll.pelvis.pos.clone()
+          .addScaledVector(pRight, -0.14)
+          .add(new THREE.Vector3(0, ragdoll.pelvicList, 0));
+        const rHip = ragdoll.pelvis.pos.clone()
+          .addScaledVector(pRight, 0.14)
+          .add(new THREE.Vector3(0, -ragdoll.pelvicList, 0));
+
+        // Shoulder counter-rotation
+        const sYaw = ragdoll.facingYaw + ragdoll.shoulderTwist;
+        const sRight = new THREE.Vector3(Math.cos(sYaw), 0, -Math.sin(sYaw));
+        const lShoulder = ragdoll.chest.pos.clone().addScaledVector(sRight, -0.22);
+        const rShoulder = ragdoll.chest.pos.clone().addScaledVector(sRight, 0.22);
+        return { fwd, right, lHip, rHip, lShoulder, rShoulder };
+      }
+
+      function solveDistance(a, b, restLen, stiffness = 1.0) {
+        const diff = _v1.copy(b.pos).sub(a.pos);
+        const len = diff.length();
+        if (len < 1e-6) return;
+        const wSum = a.invMass + b.invMass;
+        if (wSum < 1e-6) return;
+        const corr = ((len - restLen) / len) * stiffness;
+        a.pos.addScaledVector(diff, corr * (a.invMass / wSum));
+        b.pos.addScaledVector(diff, -corr * (b.invMass / wSum));
+      }
+
+      function solveAnchorDistance(anchorPos, node, restLen, stiffness = 1.0) {
+        const diff = _v1.copy(node.pos).sub(anchorPos);
+        const len = diff.length();
+        if (len < 1e-6) return;
+        const corr = ((len - restLen) / len) * stiffness;
+        node.pos.addScaledVector(diff, -corr);
+      }
+
+      function pushNodeOutOfSegment(node, segA, segB, segRadius) {
+        const ab = _v1.copy(segB).sub(segA);
+        const lenSq = ab.lengthSq();
+        if (lenSq < 1e-6) return;
+        const t = Math.max(0, Math.min(1, _v2.copy(node.pos).sub(segA).dot(ab) / lenSq));
+        const closest = _closest.copy(segA).addScaledVector(ab, t);
+        const diff = _local.copy(node.pos).sub(closest);
+        const dist = diff.length();
+        const minD = node.r + segRadius;
+        if (dist < minD) {
+          if (dist > 1e-5) {
+            node.pos.addScaledVector(diff, (minD - dist) / dist);
+          } else {
+            node.pos.x += minD;
+          }
+        }
+      }
+
+      function separateNodes(a, b, minDist) {
+        const diff = _v1.copy(b.pos).sub(a.pos);
+        const dist = diff.length();
+        if (dist < minDist && dist > 1e-5) {
+          const push = (minDist - dist) / dist;
+          const wSum = a.invMass + b.invMass;
+          a.pos.addScaledVector(diff, -push * (a.invMass / wSum));
+          b.pos.addScaledVector(diff, push * (b.invMass / wSum));
+        }
+      }
+
+      // Segment-vs-segment separation (e.g. left shin vs right shin) pushing movable endpoints apart
+      function separateSegmentMid(a1, a2Node, b1, b2Node, minDist) {
+        const midA = _v1.copy(a1).add(a2Node.pos).multiplyScalar(0.5);
+        const midB = _v2.copy(b1).add(b2Node.pos).multiplyScalar(0.5);
+        const diff = _local.copy(midB).sub(midA);
+        const dist = diff.length();
+        if (dist < minDist && dist > 1e-5) {
+          const push = ((minDist - dist) / dist) * 0.65;
+          a2Node.pos.addScaledVector(diff, -push);
+          b2Node.pos.addScaledVector(diff, push);
+        }
+      }
+
+      // ==========================================
+      // 7. PROCEDURAL GAIT & 2-BONE IK
+      // ==========================================
+      const THIGH_LEN = 0.42;
+      const SHIN_LEN = 0.42;
+
+      const gait = {
+        left: {
+          planted: new THREE.Vector3(-0.14, 0.08, 0),
+          start: new THREE.Vector3(-0.14, 0.08, 0),
+          target: new THREE.Vector3(-0.14, 0.08, 0),
+          prevFootTarget: new THREE.Vector3(-0.14, 0.08, 0),
+          prevKneeTarget: new THREE.Vector3(-0.14, 0.50, 0.04),
+          stepping: false,
+          progress: 0,
+          wasSwinging: false
+        },
+        right: {
+          planted: new THREE.Vector3(0.14, 0.08, 0),
+          start: new THREE.Vector3(0.14, 0.08, 0),
+          target: new THREE.Vector3(0.14, 0.08, 0),
+          prevFootTarget: new THREE.Vector3(0.14, 0.08, 0),
+          prevKneeTarget: new THREE.Vector3(0.14, 0.50, 0.04),
+          stepping: false,
+          progress: 0,
+          wasSwinging: false
+        },
+        cycle: 0,
+        swingPhase: 0,
+        strideWeight: 0
+      };
+
+      function resetCharacterAt(x, y, z, yaw = 0) {
+        ragdoll.ragdollMode = false;
+        updateRagdollButtonUI();
+        ragdoll.facingYaw = yaw;
+        const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+
+        ragdoll.pelvis.pos.set(x, y + 0.92, z);
+        ragdoll.chest.pos.set(x, y + 1.32, z);
+        ragdoll.head.pos.set(x, y + 1.62, z);
+
+        ragdoll.lKnee.pos.copy(ragdoll.pelvis.pos).addScaledVector(right, -0.14).add(new THREE.Vector3(0, -0.40, 0.06));
+        ragdoll.lFoot.pos.copy(ragdoll.pelvis.pos).addScaledVector(right, -0.14).add(new THREE.Vector3(0, -0.84, 0));
+        ragdoll.rKnee.pos.copy(ragdoll.pelvis.pos).addScaledVector(right, 0.14).add(new THREE.Vector3(0, -0.40, 0.06));
+        ragdoll.rFoot.pos.copy(ragdoll.pelvis.pos).addScaledVector(right, 0.14).add(new THREE.Vector3(0, -0.84, 0));
+
+        ragdoll.lElbow.pos.copy(ragdoll.chest.pos).addScaledVector(right, -0.26).add(new THREE.Vector3(0, -0.24, 0));
+        ragdoll.lHand.pos.copy(ragdoll.chest.pos).addScaledVector(right, -0.28).add(new THREE.Vector3(0, -0.50, 0));
+        ragdoll.rElbow.pos.copy(ragdoll.chest.pos).addScaledVector(right, 0.26).add(new THREE.Vector3(0, -0.24, 0));
+        ragdoll.rHand.pos.copy(ragdoll.chest.pos).addScaledVector(right, 0.28).add(new THREE.Vector3(0, -0.50, 0));
+
+        allNodes.forEach(n => n.vel.set(0, 0, 0));
+
+        gait.left.planted.copy(ragdoll.lFoot.pos);
+        gait.left.start.copy(ragdoll.lFoot.pos);
+        gait.left.target.copy(ragdoll.lFoot.pos);
+        gait.left.prevFootTarget.copy(ragdoll.lFoot.pos);
+        gait.left.prevKneeTarget.copy(ragdoll.lKnee.pos);
+        gait.left.stepping = false;
+        gait.left.wasSwinging = false;
+
+        gait.right.planted.copy(ragdoll.rFoot.pos);
+        gait.right.start.copy(ragdoll.rFoot.pos);
+        gait.right.target.copy(ragdoll.rFoot.pos);
+        gait.right.prevFootTarget.copy(ragdoll.rFoot.pos);
+        gait.right.prevKneeTarget.copy(ragdoll.rKnee.pos);
+        gait.right.stepping = false;
+        gait.right.wasSwinging = false;
+      }
+
+      function computeKneeIK(hip, foot, poleHint, len1, len2) {
+        const toFoot = new THREE.Vector3().subVectors(foot, hip);
+        const maxReach = len1 + len2 - 0.003;
+        const dist = Math.min(maxReach, Math.max(0.12, toFoot.length()));
+        const dir = toFoot.clone().normalize();
+
+        const cosA = Math.max(-1, Math.min(1, (len1 * len1 + dist * dist - len2 * len2) / (2 * len1 * dist)));
+        const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+
+        const bendDir = poleHint.clone().addScaledVector(dir, -poleHint.dot(dir));
+        if (bendDir.lengthSq() < 1e-5) bendDir.set(0, 0, 1);
+        bendDir.normalize();
+
+        return hip.clone()
+          .addScaledVector(dir, len1 * cosA)
+          .addScaledVector(bendDir, len1 * sinA);
+      }
+
+      // ==========================================
+      // 8. INPUT HANDLING
+      // ==========================================
+      const keys = {};
+      let camYaw = 0.35;
+      let camPitch = 0.38;
+      let camDist = 6.2;
+      let jumpQueued = false;
+
+      window.addEventListener('keydown', (e) => {
+        const code = e.code;
+        keys[code] = true;
+        if (code === 'Space') {
+          e.preventDefault();
+          jumpQueued = true;
+        } else if (code === 'KeyR') {
+          toggleRagdoll();
+        } else if (code === 'KeyF') {
+          throwBallAtRagdoll();
+        }
+      });
+      window.addEventListener('keyup', (e) => {
+        keys[e.code] = false;
+      });
+
+      let isDraggingCam = false;
+      let lastPointerX = 0;
+      let lastPointerY = 0;
+      renderer.domElement.addEventListener('pointerdown', (e) => {
+        ensureAudio();
+        isDraggingCam = true;
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+      });
+      window.addEventListener('pointermove', (e) => {
+        if (!isDraggingCam) return;
+        const dx = e.clientX - lastPointerX;
+        const dy = e.clientY - lastPointerY;
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+        camYaw -= dx * 0.007;
+        camPitch = Math.max(0.08, Math.min(1.35, camPitch + dy * 0.006));
+      });
+      window.addEventListener('pointerup', () => {
+        isDraggingCam = false;
+      });
+      renderer.domElement.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        camDist = Math.max(2.8, Math.min(14, camDist + e.deltaY * 0.004));
+      }, { passive: false });
+
+      const joyZone = document.getElementById('joystick-zone');
+      const joyKnob = document.getElementById('joystick-knob');
+      const joyInput = { x: 0, y: 0, active: false };
+      let joyPointerId = null;
+
+      function updateJoystick(clientX, clientY) {
+        const rect = joyZone.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        const maxR = rect.width * 0.36;
+        let dx = clientX - cx;
+        let dy = clientY - cy;
+        const len = Math.hypot(dx, dy);
+        if (len > maxR) {
+          dx = (dx / len) * maxR;
+          dy = (dy / len) * maxR;
+        }
+        joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+        joyInput.x = dx / maxR;
+        joyInput.y = dy / maxR;
+      }
+
+      joyZone.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        ensureAudio();
+        joyPointerId = e.pointerId;
+        joyInput.active = true;
+        joyZone.setPointerCapture(e.pointerId);
+        updateJoystick(e.clientX, e.clientY);
+      });
+      joyZone.addEventListener('pointermove', (e) => {
+        if (!joyInput.active || e.pointerId !== joyPointerId) return;
+        updateJoystick(e.clientX, e.clientY);
+      });
+      function endJoystick(e) {
+        if (e.pointerId !== joyPointerId) return;
+        joyInput.active = false;
+        joyInput.x = 0;
+        joyInput.y = 0;
+        joyKnob.style.transform = 'translate(0px, 0px)';
+      }
+      joyZone.addEventListener('pointerup', endJoystick);
+      joyZone.addEventListener('pointercancel', endJoystick);
+
+      // ==========================================
+      // 9. UI CONTROLS BINDING
+      // ==========================================
+      const params = {
+        walkSpeed: 3.4,
+        stepHeight: 0.22,
+        stiffness: 1.0,
+        gravity: 18.0
+      };
+
+      const btnSound = document.getElementById('btn-sound');
+      btnSound.addEventListener('click', () => {
+        soundEnabled = !soundEnabled;
+        btnSound.textContent = soundEnabled ? '🔊 Звук' : '🔇 Тиша';
+      });
+
+      const settingsPanel = document.getElementById('settings-panel');
+      document.getElementById('btn-toggle-panel').addEventListener('click', () => {
+        settingsPanel.classList.toggle('hidden');
+      });
+
+      const btnSweeper = document.getElementById('btn-sweeper');
+      btnSweeper.addEventListener('click', () => {
+        sweeperEnabled = !sweeperEnabled;
+        sweeperGroup.visible = sweeperEnabled;
+        btnSweeper.textContent = sweeperEnabled ? '🌀 Вертушка: Увімк' : '🌀 Вертушка: Вимк';
+      });
+
+      function bindSlider(id, valId, key, formatFn) {
+        const el = document.getElementById(id);
+        const valEl = document.getElementById(valId);
+        el.addEventListener('input', () => {
+          params[key] = parseFloat(el.value);
+          valEl.textContent = formatFn(params[key]);
+        });
+      }
+      bindSlider('slider-speed', 'val-speed', 'walkSpeed', v => v.toFixed(1));
+      bindSlider('slider-step', 'val-step', 'stepHeight', v => `${v.toFixed(2)} м`);
+      bindSlider('slider-stiffness', 'val-stiffness', 'stiffness', v => `${Math.round(v * 100)}%`);
+      bindSlider('slider-gravity', 'val-gravity', 'gravity', v => v.toFixed(1));
+
+      document.getElementById('btn-reset-world').addEventListener('click', () => {
+        spawnCrates();
+        dynamicBalls.forEach(b => scene.remove(b.mesh));
+        dynamicBalls.length = 0;
+      });
+
+      const btnRagdoll = document.getElementById('btn-ragdoll');
+      function updateRagdollButtonUI() {
+        if (ragdoll.ragdollMode) {
+          btnRagdoll.textContent = '🧍 Встати (R)';
+          btnRagdoll.classList.add('bg-rose-500/30');
+        } else {
+          btnRagdoll.textContent = '🤸 Регдол (R)';
+          btnRagdoll.classList.remove('bg-rose-500/30');
+        }
+      }
+      function toggleRagdoll() {
+        ensureAudio();
+        ragdoll.ragdollMode = !ragdoll.ragdollMode;
+        if (!ragdoll.ragdollMode) {
+          ragdoll.pelvis.vel.y += 2.2;
+          gait.left.planted.copy(ragdoll.lFoot.pos);
+          gait.right.planted.copy(ragdoll.rFoot.pos);
+          gait.left.stepping = false;
+          gait.right.stepping = false;
+        }
+        updateRagdollButtonUI();
+      }
+      btnRagdoll.addEventListener('click', toggleRagdoll);
+      document.getElementById('btn-jump').addEventListener('click', () => {
+        ensureAudio();
+        jumpQueued = true;
+      });
+      document.getElementById('btn-ball').addEventListener('click', throwBallAtRagdoll);
+
+      const teleports = {
+        stairs: [0, 0.05, -2.2, Math.PI],
+        steep: [6.5, 0.05, -2.2, Math.PI],
+        ramp: [-6.5, 0.05, -1.5, Math.PI],
+        bumps: [-1.0, 0.05, 2.2, 0],
+        beam: [7.5, 0.72, 3.4, 0],
+        center: [0, 0.05, 0, 0]
+      };
+      document.querySelectorAll('.tp-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          ensureAudio();
+          const t = teleports[btn.dataset.tp];
+          if (t) resetCharacterAt(t[0], t[1], t[2], t[3]);
+        });
+      });
+
+      // ==========================================
+      // 10. MAIN PHYSICS & PROCEDURAL WALKING LOOP
+      // ==========================================
+      const stateDot = document.getElementById('state-dot');
+      const stateBadge = document.getElementById('state-badge');
+      const hudSpeed = document.getElementById('hud-speed');
+      const hudHeight = document.getElementById('hud-height');
+
+      const smoothCamTarget = new THREE.Vector3(0, 1.2, 0);
+      let lastTime = performance.now();
+
+      function applySpring(node, targetPos, targetVel, stiffness, damping, dt) {
+        const dx = targetPos.x - node.pos.x;
+        const dy = targetPos.y - node.pos.y;
+        const dz = targetPos.z - node.pos.z;
+        const dvx = targetVel.x - node.vel.x;
+        const dvy = targetVel.y - node.vel.y;
+        const dvz = targetVel.z - node.vel.z;
+        node.vel.x += (dx * stiffness + dvx * damping) * dt;
+        node.vel.y += (dy * stiffness + dvy * damping) * dt;
+        node.vel.z += (dz * stiffness + dvz * damping) * dt;
+      }
+
+      function stepPhysics(dt) {
+        let inX = 0, inZ = 0;
+        if (keys['KeyW'] || keys['ArrowUp']) inZ -= 1;
+        if (keys['KeyS'] || keys['ArrowDown']) inZ += 1;
+        if (keys['KeyA'] || keys['ArrowLeft']) inX -= 1;
+        if (keys['KeyD'] || keys['ArrowRight']) inX += 1;
+        if (joyInput.active) {
+          inX += joyInput.x;
+          inZ += joyInput.y;
+        }
+        const inLen = Math.hypot(inX, inZ);
+        if (inLen > 1) { inX /= inLen; inZ /= inLen; }
+
+        const camFwd = new THREE.Vector3(-Math.sin(camYaw), 0, -Math.cos(camYaw));
+        const camRight = new THREE.Vector3(Math.cos(camYaw), 0, -Math.sin(camYaw));
+        const moveDir = new THREE.Vector3()
+          .addScaledVector(camRight, inX)
+          .addScaledVector(camFwd, -inZ);
+        const moveMag = Math.min(1, moveDir.length());
+        if (moveMag > 0.05) moveDir.normalize();
+
+        const isSprinting = !!(keys['ShiftLeft'] || keys['ShiftRight']);
+        const targetSpeed = params.walkSpeed * (isSprinting ? 1.55 : 1.0) * moveMag;
+
+        if (ragdoll.hitStun > 0) ragdoll.hitStun = Math.max(0, ragdoll.hitStun - dt);
+
+        let turnRate = 0;
+        if (!ragdoll.ragdollMode && moveMag > 0.08) {
+          const targetYaw = Math.atan2(moveDir.x, moveDir.z);
+          let diff = targetYaw - ragdoll.facingYaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          const maxStep = 5.6 * dt;
+          const deltaYaw = Math.max(-maxStep, Math.min(maxStep, diff * Math.min(1, dt * 8.5)));
+          ragdoll.facingYaw += deltaYaw;
+          turnRate = deltaYaw / dt;
+
+          // Pivot limbs & gait anchors around pelvis on sharp turns so left/right sides never cross
+          if (Math.abs(deltaYaw) > 1e-4) {
+            const pivotQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), deltaYaw * 0.85);
+            const pivotNodes = [ragdoll.lElbow, ragdoll.lHand, ragdoll.rElbow, ragdoll.rHand, ragdoll.lKnee, ragdoll.rKnee];
+            for (let i = 0; i < pivotNodes.length; i++) {
+              pivotNodes[i].pos.sub(ragdoll.pelvis.pos).applyQuaternion(pivotQ).add(ragdoll.pelvis.pos);
+              pivotNodes[i].vel.applyQuaternion(pivotQ);
+            }
+            // Also rotate swing start/target laterally when turning fast so swinging leg arcs around
+            const footPivotQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), deltaYaw * 0.55);
+            [gait.left, gait.right].forEach(fs => {
+              if (fs.wasSwinging) {
+                fs.start.sub(ragdoll.pelvis.pos).applyQuaternion(footPivotQ).add(ragdoll.pelvis.pos);
+              }
+            });
+          }
+        }
+
+        const { fwd, right, lHip, rHip, lShoulder, rShoulder } = getRigAnchors();
+
+        const rayOrigin = ragdoll.pelvis.pos.clone().add(new THREE.Vector3(0, 0.55, 0));
+        const centerHit = raycastWorld(rayOrigin, new THREE.Vector3(0, -1, 0), 2.5);
+        const aheadOrigin = rayOrigin.clone().addScaledVector(moveDir, 0.35);
+        const aheadHit = moveMag > 0.1 ? raycastWorld(aheadOrigin, new THREE.Vector3(0, -1, 0), 2.5) : null;
+
+        const centerGroundY = centerHit ? centerHit.point.y : -10;
+        let supportY = centerGroundY;
+        const aheadGroundY = aheadHit ? aheadHit.point.y : centerGroundY;
+        const rawGrade = moveMag > 0.1 ? (aheadGroundY - centerGroundY) / 0.35 : 0;
+        const slopeGrade = Math.max(-0.55, Math.min(0.55, rawGrade));
+        // Only pre-lift slightly for flat stair risers (normal.y > 0.96), NEVER on smooth ramps (prevents floating)
+        if (aheadHit && aheadHit.normal.y > 0.96 && aheadGroundY - centerGroundY > 0.08 && aheadGroundY - centerGroundY < 0.55) {
+          supportY = THREE.MathUtils.lerp(centerGroundY, aheadGroundY, 0.28);
+        }
+        ragdoll.groundY = Math.max(0, centerGroundY);
+        const distToGround = ragdoll.pelvis.pos.y - centerGroundY;
+        if (ragdoll.jumpTimer > 0) ragdoll.jumpTimer -= dt;
+
+        ragdoll.wasGrounded = ragdoll.grounded;
+        const groundThreshold = slopeGrade < -0.05 ? 1.32 : 1.15;
+        ragdoll.grounded = (ragdoll.jumpTimer <= 0) && centerHit !== null && distToGround < groundThreshold;
+
+        // Track peak downward speed in air for realistic landing mass absorption
+        if (!ragdoll.grounded) {
+          ragdoll.minVelY = Math.min(ragdoll.minVelY, ragdoll.pelvis.vel.y);
+        }
+
+        // Landing impact detection: compress knees & balance depending on which leg lands first
+        if (ragdoll.grounded && !ragdoll.wasGrounded) {
+          const impactSpeed = Math.max(0, -ragdoll.minVelY);
+          if (impactSpeed > 2.0) {
+            const squash = Math.min(0.32, impactSpeed * 0.032);
+            ragdoll.landingSquash = Math.max(ragdoll.landingSquash, squash);
+
+            // Determine primary landing leg (-1 = left, +1 = right, 0 = symmetric)
+            const footHeightDiff = ragdoll.rFoot.pos.y - ragdoll.lFoot.pos.y;
+            if (Math.abs(footHeightDiff) > 0.035) {
+              ragdoll.landingSide = footHeightDiff > 0 ? -1 : 1; // lower foot hits ground first
+            } else {
+              const lFwd = ragdoll.lFoot.pos.clone().sub(ragdoll.pelvis.pos).dot(fwd);
+              const rFwd = ragdoll.rFoot.pos.clone().sub(ragdoll.pelvis.pos).dot(fwd);
+              ragdoll.landingSide = Math.abs(lFwd - rFwd) > 0.04 ? (lFwd > rFwd ? -1 : 1) : 0;
+            }
+            ragdoll.landingBalanceTimer = Math.min(0.65, impactSpeed * 0.075);
+
+            // Physical inertia on upper body & arms so mass is visibly felt
+            ragdoll.chest.vel.y -= impactSpeed * 0.35;
+            ragdoll.head.vel.y -= impactSpeed * 0.42;
+            ragdoll.lHand.vel.y -= impactSpeed * 0.25;
+            ragdoll.rHand.vel.y -= impactSpeed * 0.25;
+            // Lateral counter-impulse & recovery step on heavy uneven landings
+            if (ragdoll.landingSide !== 0) {
+              ragdoll.chest.vel.addScaledVector(right, ragdoll.landingSide * impactSpeed * 0.14);
+            }
+            if (impactSpeed > 4.8) {
+              ragdoll.hitStun = Math.max(ragdoll.hitStun, 0.38);
+            }
+            playImpactSound(Math.min(2.2, impactSpeed * 0.25));
+            gait.left.planted.copy(ragdoll.lFoot.pos);
+            gait.right.planted.copy(ragdoll.rFoot.pos);
+          }
+          ragdoll.minVelY = 0;
+        }
+
+        // Smoothly recover from landing compression & single-leg balance shift
+        ragdoll.landingSquash *= Math.max(0, 1 - 7.5 * dt);
+        if (ragdoll.landingBalanceTimer > 0) {
+          ragdoll.landingBalanceTimer = Math.max(0, ragdoll.landingBalanceTimer - dt);
+        } else {
+          ragdoll.landingSide = 0;
+        }
+
+        if (jumpQueued && !ragdoll.ragdollMode && ragdoll.grounded) {
+          const jumpVel = 9.4;
+          ragdoll.jumpTimer = 0.26;
+          ragdoll.grounded = false;
+          ragdoll.minVelY = 0;
+          ragdoll.landingSquash = 0;
+          allNodes.forEach(n => { n.vel.y = Math.max(n.vel.y, jumpVel); });
+          // Slight upward arm lift on jump launch
+          ragdoll.lHand.vel.y += 1.8;
+          ragdoll.rHand.vel.y += 1.8;
+          gait.left.stepping = false;
+          gait.right.stepping = false;
+          playJumpSound();
+        }
+        jumpQueued = false;
+
+        for (let i = 0; i < allNodes.length; i++) {
+          allNodes[i].vel.y -= params.gravity * dt;
+        }
+
+        if (!ragdoll.ragdollMode) {
+          const stiff = params.stiffness;
+
+          // Gravity compensation when grounded so PD springs don't sag into a squat
+          if (ragdoll.grounded) {
+            for (let i = 0; i < allNodes.length; i++) {
+              allNodes[i].vel.y += params.gravity * dt * Math.min(1.0, stiff);
+            }
+          }
+
+          const horizVel = new THREE.Vector3(ragdoll.pelvis.vel.x, 0, ragdoll.pelvis.vel.z);
+          const speed = horizVel.length();
+
+          // Balance recovery check: compare predicted COM against support polygon midpoint
+          const footMidX = (gait.left.planted.x + gait.right.planted.x) * 0.5;
+          const footMidZ = (gait.left.planted.z + gait.right.planted.z) * 0.5;
+          const comErrX = (ragdoll.pelvis.pos.x + ragdoll.pelvis.vel.x * 0.16) - footMidX;
+          const comErrZ = (ragdoll.pelvis.pos.z + ragdoll.pelvis.vel.z * 0.16) - footMidZ;
+          const comErrDist = Math.hypot(comErrX, comErrZ);
+          const isStumbling = ragdoll.grounded && (ragdoll.hitStun > 0.05 || (moveMag <= 0.08 && comErrDist > 0.15));
+
+          // Root-Motion style locomotion + automatic balance-recovery stepping when pushed
+          const targetStrideW = (moveMag > 0.08 || isStumbling) ? 1.0 : 0.0;
+          gait.strideWeight += (targetStrideW - gait.strideWeight) * Math.min(1, dt * (isStumbling ? 14.0 : 8.5));
+
+          // Smooth biomechanical Walk -> Run transition based on actual speed (works with joystick & Shift)
+          const rawRunT = Math.max(0, Math.min(1, (speed - 2.1) / 1.5));
+          const runBlend = rawRunT * rawRunT * (3 - 2 * rawRunT);
+          const stanceRatio = THREE.MathUtils.lerp(0.60, 0.38, runBlend);
+          const slopeStrideScale = slopeGrade > 0.12 ? Math.max(0.68, 1 - slopeGrade * 0.35) : 1.0;
+          const strideHalf = Math.min(0.48, 0.08 + speed * 0.12) * gait.strideWeight * slopeStrideScale;
+
+          // Exact locomotion frequency matching: stance distance == 2 * strideHalf so legs NEVER lag behind
+          const exactFreq = (speed * stanceRatio) / Math.max(0.32, 2.0 * strideHalf);
+          const cycleFreq = isStumbling ? Math.max(1.9, exactFreq) : Math.max(1.1, exactFreq);
+          if (gait.strideWeight > 0.05 && ragdoll.grounded) {
+            gait.cycle = (gait.cycle + cycleFreq * dt) % 1.0;
+          }
+
+          // During hitStun, reduce horizontal braking so character visibly staggers and steps to catch balance
+          const pushPulse = 1.0 + 0.06 * Math.cos(gait.cycle * Math.PI * 4) * gait.strideWeight;
+          const desiredVx = moveDir.x * targetSpeed * pushPulse;
+          const desiredVz = moveDir.z * targetSpeed * pushPulse;
+          let accel = ragdoll.grounded ? 15.0 * stiff : 4.5 * stiff;
+          if (ragdoll.hitStun > 0) accel *= 0.18;
+          ragdoll.pelvis.vel.x += (desiredVx - ragdoll.pelvis.vel.x) * Math.min(1, accel * dt);
+          ragdoll.pelvis.vel.z += (desiredVz - ragdoll.pelvis.vel.z) * Math.min(1, accel * dt);
+
+          const rootVel = new THREE.Vector3(ragdoll.pelvis.vel.x, 0, ragdoll.pelvis.vel.z);
+
+          // Root height follows planted feet (rises with upper step when climbing, lowers when descending)
+          const lFootFloor = gait.left.planted.y - 0.08;
+          const rFootFloor = gait.right.planted.y - 0.08;
+          const stanceAvgY = (lFootFloor + rFootFloor) * 0.5;
+          const stanceHighY = Math.max(lFootFloor, rFootFloor);
+          let activeFloorY;
+          if (slopeGrade < -0.05) {
+            activeFloorY = THREE.MathUtils.lerp(centerGroundY, Math.min(centerGroundY, stanceAvgY), 0.60);
+          } else if (slopeGrade > 0.08) {
+            activeFloorY = THREE.MathUtils.lerp(supportY, Math.max(supportY, stanceHighY), 0.55);
+          } else {
+            activeFloorY = THREE.MathUtils.lerp(supportY, stanceAvgY, 0.35);
+          }
+
+          // Pelvic twist, shoulder counter-rotation & lateral weight shift (human gait biomechanics)
+          const cycleSin = Math.sin(gait.cycle * Math.PI * 2);
+          const cycleCos = Math.cos(gait.cycle * Math.PI * 2);
+          const targetPelvisTwist = cycleCos * 0.11 * gait.strideWeight;
+          const targetShoulderTwist = -targetPelvisTwist * 1.15;
+          const landBalW = Math.min(1, ragdoll.landingBalanceTimer * 2.2);
+          const targetPelvicList = cycleSin * 0.016 * gait.strideWeight + ragdoll.landingSide * 0.024 * landBalW;
+          ragdoll.pelvisTwist += (targetPelvisTwist - ragdoll.pelvisTwist) * Math.min(1, dt * 12);
+          ragdoll.shoulderTwist += (targetShoulderTwist - ragdoll.shoulderTwist) * Math.min(1, dt * 12);
+          ragdoll.pelvicList += (targetPelvicList - ragdoll.pelvicList) * Math.min(1, dt * 12);
+
+          // Lateral weight shift toward stance leg + landing leg balance shift
+          const weightShift = -cycleSin * 0.028 * gait.strideWeight + ragdoll.landingSide * 0.065 * landBalW;
+
+          // Spring-mass running flight hop: compresses at mid-stance (0.19, 0.69), springs UP in flight (0.44, 0.94)
+          const flightWave = Math.sin((gait.cycle - 0.315) * Math.PI * 4);
+          const flightLift = Math.max(0, flightWave) * 0.085 * runBlend * gait.strideWeight;
+
+          if (ragdoll.grounded) {
+            const walkBob = Math.cos(gait.cycle * Math.PI * 4 - Math.PI) * 0.018 * (1 - runBlend);
+            const runHop = (0.035 + flightWave * 0.095) * runBlend;
+            const strideBob = (walkBob + runHop) * gait.strideWeight;
+            const descendKneeSoft = slopeGrade < -0.1 ? Math.abs(slopeGrade) * 0.045 : 0;
+            const standingPelvisHeight = 0.905 - runBlend * 0.03 - descendKneeSoft;
+            const targetPelvisY = activeFloorY + standingPelvisHeight + strideBob - ragdoll.landingSquash;
+            const pyErr = targetPelvisY - ragdoll.pelvis.pos.y;
+            ragdoll.pelvis.vel.y += (pyErr * 250 * stiff - ragdoll.pelvis.vel.y * 20) * dt;
+          }
+
+          // Crisp active posture during walking/running; softens on impact so hits feel physical, then recovers
+          const postureGain = ragdoll.hitStun > 0 ? 0.30 : 1.0;
+          const breathe = Math.sin(performance.now() * 0.0022) * 0.006 * (1 - gait.strideWeight);
+          const slopeLean = slopeGrade > 0 ? slopeGrade * 0.10 : slopeGrade * 0.06;
+          const turnBank = Math.max(-0.08, Math.min(0.08, turnRate * 0.012));
+          const leanFwd = moveMag * (0.03 + runBlend * 0.085) + slopeLean + ragdoll.landingSquash * 0.45;
+          const chestY = 0.40 + breathe - ragdoll.landingSquash * 0.15;
+          // Counter-balance lean against stumble velocity
+          const counterLeanX = isStumbling ? Math.max(-0.18, Math.min(0.18, -ragdoll.pelvis.vel.x * 0.045)) : 0;
+          const counterLeanZ = isStumbling ? Math.max(-0.18, Math.min(0.18, -ragdoll.pelvis.vel.z * 0.045)) : 0;
+          const chestTarget = ragdoll.pelvis.pos.clone()
+            .add(new THREE.Vector3(counterLeanX, chestY, counterLeanZ))
+            .addScaledVector(fwd, leanFwd)
+            .addScaledVector(right, weightShift + turnBank);
+          const torsoVel = new THREE.Vector3(rootVel.x, ragdoll.grounded ? 0 : ragdoll.pelvis.vel.y, rootVel.z);
+          applySpring(ragdoll.chest, chestTarget, torsoVel, 380 * stiff * postureGain, 28 * postureGain, dt);
+
+          const headTarget = ragdoll.chest.pos.clone()
+            .add(new THREE.Vector3(0, 0.30, 0))
+            .addScaledVector(fwd, 0.01)
+            .addScaledVector(right, turnBank * 0.6);
+          applySpring(ragdoll.head, headTarget, torsoVel, 320 * stiff * postureGain, 24 * postureGain, dt);
+
+          // RootMotion / PuppetMaster Kinematic Target Pose + 60/40 Double Support + Stumble Recovery
+          const comDir = comErrDist > 0.08 ? new THREE.Vector3(comErrX, 0, comErrZ).normalize() : fwd;
+          const moveNorm = isStumbling && moveMag <= 0.08
+            ? comDir
+            : (speed > 0.12 ? horizVel.clone().normalize() : fwd);
+
+
+          function updateRootMotionFoot(footState, hipPos, sideSign, phaseOffset, footNode, kneeNode, pitchKey) {
+            const p = (gait.cycle + phaseOffset) % 1.0;
+            const isSwing = gait.strideWeight > 0.18 && p >= stanceRatio && ragdoll.grounded;
+
+            // Heel-Strike -> Flat-Foot -> Toe-Off pitch calculation
+            let targetPitch = 0;
+            if (!ragdoll.grounded) {
+              targetPitch = -0.15;
+            } else if (isSwing) {
+              const swT = (p - stanceRatio) / (1.0 - stanceRatio);
+              // Early swing: toe trails down; late swing: toe lifts up for heel-strike
+              targetPitch = swT < 0.35 ? -0.32 * (1 - swT / 0.35) : 0.30 * ((swT - 0.35) / 0.65);
+            } else if (gait.strideWeight > 0.18) {
+              const stT = p / stanceRatio;
+              if (stT < 0.18) targetPitch = 0.25 * (1 - stT / 0.18); // heel-strike settle
+              else if (stT > 0.72) targetPitch = -0.36 * ((stT - 0.72) / 0.28); // toe-off push
+            }
+            ragdoll[pitchKey] += (targetPitch - ragdoll[pitchKey]) * Math.min(1, dt * 16);
+
+            let targetFootPos;
+
+            if (!ragdoll.grounded) {
+              footState.wasSwinging = false;
+              const tuck = ragdoll.pelvis.vel.y > 0 ? Math.min(0.24, ragdoll.pelvis.vel.y * 0.03) : 0;
+              const reachFwd = ragdoll.pelvis.vel.y < -1.5 ? 0.10 : 0.04;
+              targetFootPos = hipPos.clone().add(new THREE.Vector3(0, -0.80 + tuck, 0)).addScaledVector(fwd, reachFwd);
+            } else {
+              // Hip-local RootMotion trajectory: always symmetric [-strideHalf, +strideHalf] around hipPos
+              let localFwd = 0;
+              let localLift = 0;
+              let localLat = 0;
+
+              // Sample target step ahead so swing lifts UP over stair risers before moving forward
+              const aheadSampleXZ = hipPos.clone().addScaledVector(moveNorm, strideHalf);
+              const aheadStepRay = raycastWorld(
+                new THREE.Vector3(aheadSampleXZ.x, Math.max(hipPos.y + 0.65, ragdoll.pelvis.pos.y + 0.55), aheadSampleXZ.z),
+                new THREE.Vector3(0, -1, 0),
+                2.6
+              );
+              const aheadStepH = aheadStepRay ? aheadStepRay.point.y : centerGroundY;
+              const isClimbingStep = aheadStepH > centerGroundY + 0.06;
+
+              if (isSwing) {
+                footState.wasSwinging = true;
+                const swT = (p - stanceRatio) / (1.0 - stanceRatio);
+                // When climbing stairs, delay forward sweep slightly while lifting vertically to clear the riser
+                const fwdCurve = isClimbingStep
+                  ? Math.pow(swT, 1.35)
+                  : (swT * swT * (3 - 2 * swT));
+                localFwd = THREE.MathUtils.lerp(-strideHalf, strideHalf, fwdCurve);
+                const downScale = slopeGrade < -0.08 ? 0.60 : 1.0;
+                const climbClearance = isClimbingStep ? (aheadStepH - centerGroundY) + 0.20 : 0;
+                const speedStepScale = Math.min(1.45, 0.42 + speed * 0.23);
+                const liftAmp = Math.max(params.stepHeight * speedStepScale * downScale, climbClearance);
+                const liftCurve = isClimbingStep ? Math.pow(Math.sin(swT * Math.PI), 0.7) : Math.sin(swT * Math.PI);
+                localLift = liftCurve * liftAmp * gait.strideWeight;
+                localLat = sideSign * Math.min(0.14, Math.abs(turnRate) * 0.025) * Math.sin(swT * Math.PI);
+              } else {
+                if (footState.wasSwinging) {
+                  footState.wasSwinging = false;
+                  playStepSound(Math.min(1, 0.35 + speed * 0.16));
+                }
+                const stT = p / stanceRatio;
+                localFwd = THREE.MathUtils.lerp(strideHalf, -strideHalf, stT) * gait.strideWeight;
+              }
+
+              const sampleXZ = hipPos.clone()
+                .addScaledVector(moveNorm, localFwd)
+                .addScaledVector(right, localLat);
+              const groundRay = raycastWorld(
+                new THREE.Vector3(sampleXZ.x, Math.max(hipPos.y + 0.65, ragdoll.pelvis.pos.y + 0.55), sampleXZ.z),
+                new THREE.Vector3(0, -1, 0),
+                2.6
+              );
+              const groundH = groundRay ? groundRay.point.y : centerGroundY;
+              // During stair climb swing, interpolate base height smoothly toward upper step so shin clears edge
+              const swingBaseH = (isSwing && isClimbingStep)
+                ? Math.max(groundH, THREE.MathUtils.lerp(centerGroundY, aheadStepH, Math.min(1, ((p - stanceRatio) / (1 - stanceRatio)) * 1.4)))
+                : groundH;
+
+              if (!isSwing) {
+                footState.planted.set(sampleXZ.x, groundH + 0.08, sampleXZ.z);
+              }
+              targetFootPos = new THREE.Vector3(sampleXZ.x, swingBaseH + 0.08 + localLift + flightLift, sampleXZ.z);
+            }
+
+            // Sagittal-plane medial clamp: prevent left foot from crossing to right side & vice versa
+            const relToPelvis = targetFootPos.clone().sub(ragdoll.pelvis.pos);
+            const lat = relToPelvis.dot(right);
+            if (lat * sideSign < 0.06) {
+              targetFootPos.addScaledVector(right, (0.06 * sideSign - lat));
+              if (!isSwing && footState.planted) {
+                footState.planted.addScaledVector(right, (0.06 * sideSign - lat) * 0.5);
+              }
+            }
+
+            const poleHint = fwd.clone().addScaledVector(right, sideSign * 0.14).normalize();
+            const kneeTarget = computeKneeIK(hipPos, targetFootPos, poleHint, THIGH_LEN, SHIN_LEN);
+
+            // Finite-difference target velocities (PuppetMaster muscle velocity matching: eliminates swing lag!)
+            const footTargetVel = targetFootPos.clone().sub(footState.prevFootTarget).divideScalar(dt);
+            const kneeTargetVel = kneeTarget.clone().sub(footState.prevKneeTarget).divideScalar(dt);
+            if (footTargetVel.length() > 14) footTargetVel.setLength(14);
+            if (kneeTargetVel.length() > 14) kneeTargetVel.setLength(14);
+            footState.prevFootTarget.copy(targetFootPos);
+            footState.prevKneeTarget.copy(kneeTarget);
+
+            applySpring(footNode, targetFootPos, footTargetVel, 440 * stiff, 30, dt);
+            applySpring(kneeNode, kneeTarget, kneeTargetVel, 340 * stiff, 24, dt);
+          }
+
+          gait.swingPhase += dt * (4.0 + speed * 2.2);
+          updateRootMotionFoot(gait.left, lHip, -1, 0.0, ragdoll.lFoot, ragdoll.lKnee, 'lFootPitch');
+          updateRootMotionFoot(gait.right, rHip, 1, 0.5, ragdoll.rFoot, ragdoll.rKnee, 'rFootPitch');
+
+          // Natural sinusoidal counter-phase arm swing + running elbow bend
+          const armPhase = Math.sin(gait.cycle * Math.PI * 2);
+          const swingAmp = Math.min(0.32, 0.14 + speed * 0.045) * gait.strideWeight;
+
+          const lArmFwd = armPhase * swingAmp;
+          const rArmFwd = -armPhase * swingAmp;
+          const runArmBend = runBlend * 0.16 * gait.strideWeight;
+
+          const stumbleFlare = isStumbling ? Math.min(0.28, 0.14 + comErrDist * 0.4) : 0;
+          const airFlare = ragdoll.grounded ? Math.max(ragdoll.landingSquash * 0.45, stumbleFlare) : 0.18;
+          const airLift = ragdoll.grounded ? (stumbleFlare * 0.75 - ragdoll.landingSquash * 0.15) : 0.16;
+
+          // Raise opposite arm higher when balancing on one landing leg
+          const lLandBal = (ragdoll.landingSide === 1 ? 0.16 : 0.04) * landBalW;
+          const rLandBal = (ragdoll.landingSide === -1 ? 0.16 : 0.04) * landBalW;
+
+          const lElbowTarget = lShoulder.clone()
+            .addScaledVector(right, -0.075 - airFlare * 0.6 - lLandBal * 0.5)
+            .add(new THREE.Vector3(0, -0.26 + airLift * 0.5 + runArmBend * 0.25 + lLandBal * 0.4, 0))
+            .addScaledVector(fwd, lArmFwd * 0.55 - 0.02 - runArmBend * 0.35);
+          const lHandTarget = lElbowTarget.clone()
+            .addScaledVector(right, -0.02 - airFlare * 0.5 - lLandBal * 0.7)
+            .add(new THREE.Vector3(0, -0.24 + airLift + runArmBend + lLandBal, 0))
+            .addScaledVector(fwd, lArmFwd + 0.05 + runArmBend * 0.9);
+
+          const rElbowTarget = rShoulder.clone()
+            .addScaledVector(right, 0.075 + airFlare * 0.6 + rLandBal * 0.5)
+            .add(new THREE.Vector3(0, -0.26 + airLift * 0.5 + runArmBend * 0.25 + rLandBal * 0.4, 0))
+            .addScaledVector(fwd, rArmFwd * 0.55 - 0.02 - runArmBend * 0.35);
+          const rHandTarget = rElbowTarget.clone()
+            .addScaledVector(right, 0.02 + airFlare * 0.5 + rLandBal * 0.7)
+            .add(new THREE.Vector3(0, -0.24 + airLift + runArmBend + rLandBal, 0))
+            .addScaledVector(fwd, rArmFwd + 0.05 + runArmBend * 0.9);
+
+          applySpring(ragdoll.lElbow, lElbowTarget, torsoVel, 220 * stiff * postureGain, 18 * postureGain, dt);
+          applySpring(ragdoll.lHand, lHandTarget, torsoVel, 200 * stiff * postureGain, 17 * postureGain, dt);
+          applySpring(ragdoll.rElbow, rElbowTarget, torsoVel, 220 * stiff * postureGain, 18 * postureGain, dt);
+          applySpring(ragdoll.rHand, rHandTarget, torsoVel, 200 * stiff * postureGain, 17 * postureGain, dt);
+        }
+
+        for (let i = 0; i < allNodes.length; i++) {
+          const n = allNodes[i];
+          n.vel.multiplyScalar(Math.max(0, 1 - 0.35 * dt));
+          n.pos.addScaledVector(n.vel, dt);
+        }
+
+        const prevPos = allNodes.map(n => n.pos.clone());
+        const iterations = 6;
+        for (let iter = 0; iter < iterations; iter++) {
+          solveDistance(ragdoll.pelvis, ragdoll.chest, 0.40, 0.95);
+          solveDistance(ragdoll.chest, ragdoll.head, 0.30, 0.95);
+
+          const { lHip: lh, rHip: rh, lShoulder: ls, rShoulder: rs } = getRigAnchors();
+          solveAnchorDistance(lh, ragdoll.lKnee, THIGH_LEN, 0.95);
+          solveDistance(ragdoll.lKnee, ragdoll.lFoot, SHIN_LEN, 0.95);
+
+          solveAnchorDistance(rh, ragdoll.rKnee, THIGH_LEN, 0.95);
+          solveDistance(ragdoll.rKnee, ragdoll.rFoot, SHIN_LEN, 0.95);
+
+          solveAnchorDistance(ls, ragdoll.lElbow, 0.28, 0.9);
+          solveDistance(ragdoll.lElbow, ragdoll.lHand, 0.26, 0.9);
+
+          solveAnchorDistance(rs, ragdoll.rElbow, 0.28, 0.9);
+          solveDistance(ragdoll.rElbow, ragdoll.rHand, 0.26, 0.9);
+
+          // Self-collision: keep arms outside torso & head, and prevent left/right limbs crossing
+          pushNodeOutOfSegment(ragdoll.lElbow, ragdoll.pelvis.pos, ragdoll.chest.pos, 0.17);
+          pushNodeOutOfSegment(ragdoll.lHand, ragdoll.pelvis.pos, ragdoll.chest.pos, 0.17);
+          pushNodeOutOfSegment(ragdoll.rElbow, ragdoll.pelvis.pos, ragdoll.chest.pos, 0.17);
+          pushNodeOutOfSegment(ragdoll.rHand, ragdoll.pelvis.pos, ragdoll.chest.pos, 0.17);
+
+          separateNodes(ragdoll.head, ragdoll.lHand, 0.22);
+          separateNodes(ragdoll.head, ragdoll.rHand, 0.22);
+          separateNodes(ragdoll.lKnee, ragdoll.rKnee, 0.22);
+          separateNodes(ragdoll.lFoot, ragdoll.rFoot, 0.20);
+          separateSegmentMid(lh, ragdoll.lKnee, rh, ragdoll.rKnee, 0.19);
+          separateSegmentMid(ragdoll.lKnee.pos, ragdoll.lFoot, ragdoll.rKnee.pos, ragdoll.rFoot, 0.18);
+          separateNodes(ragdoll.lHand, ragdoll.rHand, 0.15);
+          separateNodes(ragdoll.lHand, ragdoll.lKnee, 0.17);
+          separateNodes(ragdoll.rHand, ragdoll.rKnee, 0.17);
+
+          for (let i = 0; i < allNodes.length; i++) {
+            const n = allNodes[i];
+            for (let c = 0; c < colliders.length; c++) {
+              resolveSphereOBB(n.pos, null, n.r, colliders[c], 0.1, 0.85);
+            }
+          }
+        }
+
+        for (let i = 0; i < allNodes.length; i++) {
+          const n = allNodes[i];
+          const corrVel = _v1.copy(n.pos).sub(prevPos[i]).divideScalar(dt);
+          n.vel.addScaledVector(corrVel, 0.65);
+
+          const isActiveFoot = !ragdoll.ragdollMode && (n === ragdoll.lFoot || n === ragdoll.rFoot);
+          const fric = isActiveFoot ? 0.995 : 0.82;
+          for (let c = 0; c < colliders.length; c++) {
+            const hit = resolveSphereOBB(n.pos, n.vel, n.r, colliders[c], 0.12, fric);
+            if (hit && n.vel.length() > 4.5 && performance.now() - ragdoll.lastImpactTime > 120) {
+              playImpactSound(n.vel.length() * 0.25);
+              ragdoll.lastImpactTime = performance.now();
+            }
+          }
+        }
+
+        if (sweeperEnabled) {
+          sweeperAngle += dt * 2.2;
+          sweeperGroup.rotation.y = sweeperAngle;
+          const armDir = new THREE.Vector3(Math.cos(sweeperAngle), 0, -Math.sin(sweeperAngle));
+          const armCenter = sweeperGroup.position;
+          for (let i = 0; i < allNodes.length; i++) {
+            const n = allNodes[i];
+            const rel = n.pos.clone().sub(armCenter);
+            const proj = Math.max(-2.7, Math.min(2.7, rel.dot(armDir)));
+            const closest = armCenter.clone().addScaledVector(armDir, proj);
+            const diff = n.pos.clone().sub(closest);
+            const d = diff.length();
+            const minD = n.r + 0.12;
+            if (d < minD && d > 1e-5) {
+              const normal = diff.divideScalar(d);
+              n.pos.addScaledVector(normal, minD - d);
+              const tangent = new THREE.Vector3(-armDir.z, 0, armDir.x).multiplyScalar(proj * 2.2);
+              n.vel.addScaledVector(normal, 4.5).addScaledVector(tangent, 0.8);
+              ragdoll.hitStun = 0.65;
+              if (performance.now() - ragdoll.lastImpactTime > 140) {
+                playImpactSound(1.4);
+                ragdoll.lastImpactTime = performance.now();
+              }
+            }
+          }
+        }
+
+        for (let i = 0; i < dynamicCrates.length; i++) {
+          const cr = dynamicCrates[i];
+          cr.vel.y -= params.gravity * dt;
+          cr.vel.multiplyScalar(Math.max(0, 1 - 1.5 * dt));
+          cr.pos.addScaledVector(cr.vel, dt);
+
+          for (let c = 0; c < colliders.length; c++) {
+            resolveSphereOBB(cr.pos, cr.vel, cr.half, colliders[c], 0.15, 0.8);
+          }
+
+          for (let j = 0; j < allNodes.length; j++) {
+            const n = allNodes[j];
+            const diff = _v1.copy(n.pos).sub(cr.pos);
+            const dist = diff.length();
+            const minD = n.r + cr.half * 1.15;
+            if (dist < minD && dist > 1e-5) {
+              const normal = diff.divideScalar(dist);
+              const pen = minD - dist;
+              n.pos.addScaledVector(normal, pen * 0.55);
+              cr.pos.addScaledVector(normal, -pen * 0.45);
+              const relV = n.vel.clone().sub(cr.vel).dot(normal);
+              if (relV < 0) {
+                n.vel.addScaledVector(normal, -relV * 0.5);
+                cr.vel.addScaledVector(normal, relV * 0.7);
+              }
+            }
+          }
+          cr.mesh.position.copy(cr.pos);
+        }
+
+        for (let i = dynamicBalls.length - 1; i >= 0; i--) {
+          const b = dynamicBalls[i];
+          b.life -= dt;
+          if (b.life <= 0) {
+            scene.remove(b.mesh);
+            dynamicBalls.splice(i, 1);
+            continue;
+          }
+          b.vel.y -= params.gravity * dt;
+          b.pos.addScaledVector(b.vel, dt);
+
+          for (let c = 0; c < colliders.length; c++) {
+            const hit = resolveSphereOBB(b.pos, b.vel, b.r, colliders[c], 0.55, 0.92);
+            if (hit && b.vel.length() > 3.0) playImpactSound(0.6);
+          }
+
+          for (let j = 0; j < allNodes.length; j++) {
+            const n = allNodes[j];
+            const diff = _v1.copy(n.pos).sub(b.pos);
+            const dist = diff.length();
+            const minD = n.r + b.r;
+            if (dist < minD && dist > 1e-5) {
+              const normal = diff.divideScalar(dist);
+              const pen = minD - dist;
+              n.pos.addScaledVector(normal, pen * 0.7);
+              b.pos.addScaledVector(normal, -pen * 0.3);
+              const relV = b.vel.clone().sub(n.vel).dot(normal);
+              if (relV > 0) {
+                n.vel.addScaledVector(normal, relV * 1.25);
+                if (n !== ragdoll.pelvis) {
+                  ragdoll.pelvis.vel.addScaledVector(normal, relV * 0.45);
+                }
+                if (relV > 2.0) ragdoll.hitStun = Math.max(ragdoll.hitStun, Math.min(1.0, relV * 0.085));
+                b.vel.addScaledVector(normal, -relV * 0.6);
+                playImpactSound(Math.min(2.0, relV * 0.25));
+              }
+            }
+          }
+          b.mesh.position.copy(b.pos);
+        }
+      }
+
+      function syncVisuals() {
+        const { fwd, lHip, rHip, lShoulder, rShoulder } = getRigAnchors();
+
+        orientCapsule(meshes.spine, ragdoll.pelvis.pos, ragdoll.chest.pos);
+        orientCapsule(meshes.neck, ragdoll.chest.pos, ragdoll.head.pos);
+
+        orientCapsule(meshes.lThigh, lHip, ragdoll.lKnee.pos);
+        orientCapsule(meshes.lShin, ragdoll.lKnee.pos, ragdoll.lFoot.pos);
+        orientCapsule(meshes.rThigh, rHip, ragdoll.rKnee.pos);
+        orientCapsule(meshes.rShin, ragdoll.rKnee.pos, ragdoll.rFoot.pos);
+
+        orientCapsule(meshes.lUpperArm, lShoulder, ragdoll.lElbow.pos);
+        orientCapsule(meshes.lForearm, ragdoll.lElbow.pos, ragdoll.lHand.pos);
+        orientCapsule(meshes.rUpperArm, rShoulder, ragdoll.rElbow.pos);
+        orientCapsule(meshes.rForearm, ragdoll.rElbow.pos, ragdoll.rHand.pos);
+
+        headGroup.position.copy(ragdoll.head.pos);
+        const headLook = ragdoll.head.pos.clone().add(fwd);
+        headGroup.lookAt(headLook);
+
+        const lFootDir = fwd.clone().multiplyScalar(Math.cos(ragdoll.lFootPitch)).add(new THREE.Vector3(0, Math.sin(ragdoll.lFootPitch), 0)).multiplyScalar(0.065);
+        const rFootDir = fwd.clone().multiplyScalar(Math.cos(ragdoll.rFootPitch)).add(new THREE.Vector3(0, Math.sin(ragdoll.rFootPitch), 0)).multiplyScalar(0.065);
+        orientCapsule(lFootMesh, ragdoll.lFoot.pos.clone().sub(lFootDir), ragdoll.lFoot.pos.clone().add(lFootDir));
+        orientCapsule(rFootMesh, ragdoll.rFoot.pos.clone().sub(rFootDir), ragdoll.rFoot.pos.clone().add(rFootDir));
+      }
+
+      function updateHUD() {
+        const speed = Math.hypot(ragdoll.pelvis.vel.x, ragdoll.pelvis.vel.z);
+        hudSpeed.textContent = `${speed.toFixed(1)} м/с`;
+        hudHeight.textContent = `${Math.max(0, ragdoll.groundY).toFixed(2)} м`;
+
+        if (ragdoll.ragdollMode) {
+          stateBadge.textContent = 'Регдол';
+          stateBadge.className = 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-400/30 shrink-0';
+          stateDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-400 shrink-0 shadow-[0_0_8px_#fb7185]';
+        } else if (!ragdoll.grounded) {
+          stateBadge.textContent = 'У повітрі';
+          stateBadge.className = 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30 shrink-0';
+          stateDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0 shadow-[0_0_8px_#fbbf24]';
+        } else if (speed > 2.8) {
+          stateBadge.textContent = 'Біжить';
+          stateBadge.className = 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 shrink-0';
+          stateDot.className = 'w-2.5 h-2.5 rounded-full bg-indigo-400 shrink-0 shadow-[0_0_8px_#818cf8]';
+        } else if (speed > 0.35) {
+          stateBadge.textContent = 'Йде';
+          stateBadge.className = 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-400/30 shrink-0';
+          stateDot.className = 'w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0 shadow-[0_0_8px_#38bdf8]';
+        } else {
+          stateBadge.textContent = 'Стоїть';
+          stateBadge.className = 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 shrink-0';
+          stateDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0 shadow-[0_0_8px_#34d399]';
+        }
+      }
+
+      resetCharacterAt(0, 0, 0, 0);
+
+      function animate(now) {
+        requestAnimationFrame(animate);
+        const frameDt = Math.min(0.033, Math.max(0.001, (now - lastTime) / 1000));
+        lastTime = now;
+
+        const subSteps = 2;
+        const subDt = frameDt / subSteps;
+        for (let s = 0; s < subSteps; s++) {
+          stepPhysics(subDt);
+        }
+
+        syncVisuals();
+        updateHUD();
+
+        const desiredTarget = ragdoll.pelvis.pos.clone().add(new THREE.Vector3(0, 0.35, 0));
+        smoothCamTarget.lerp(desiredTarget, Math.min(1, frameDt * 8));
+
+        const cx = smoothCamTarget.x + Math.sin(camYaw) * Math.cos(camPitch) * camDist;
+        const cy = smoothCamTarget.y + Math.sin(camPitch) * camDist;
+        const cz = smoothCamTarget.z + Math.cos(camYaw) * Math.cos(camPitch) * camDist;
+        camera.position.set(cx, Math.max(0.4, cy), cz);
+        camera.lookAt(smoothCamTarget);
+
+        renderer.render(scene, camera);
+      }
+
+      requestAnimationFrame(animate);
+    };
+  </script>
+</body>
+</html>

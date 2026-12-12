@@ -1,0 +1,6 @@
+{
+  "name": "Біомеханічна IK-симуляція персонажа",
+  "description": "Процедурна 3D-симуляція біомеханіки ходьби, бігу, підйому й спуску по сходах та схилах з інверсною кінематикою, рейкастингом та активним регдолом.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

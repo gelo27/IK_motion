@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { CollisionWorld } from '../world/CollisionWorld';
+import {
+  createEmptyLedgeProbe,
+  createEmptyWallProbe,
+  isClimbableLedgeHeight,
+  probeClimbableLedge,
+  probeWallContacts,
+} from './EnvironmentSensor';
+
+test('isClimbableLedgeHeight separates knee-high ledges from low steps and tall walls', () => {
+  assert.equal(isClimbableLedgeHeight(0.18, 1.0), false); // ordinary stair step
+  assert.equal(isClimbableLedgeHeight(0.56, 1.0), true);  // above-knee block
+  assert.equal(isClimbableLedgeHeight(1.05, 1.0), true);  // chest-high platform
+  assert.equal(isClimbableLedgeHeight(1.90, 1.0), false); // too tall wall
+  assert.equal(isClimbableLedgeHeight(0.60, 0.5), false); // too sloped top
+});
+
+test('probeClimbableLedge detects knee-to-chest ledge ahead and rejects tall walls', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 20, 1.0, 20, 0, 0, 0, 'floor');
+  // 0.72m tall platform at z = -1.5 (front face at z = -0.75)
+  world.addOBB(0, 0.36, -1.5, 2.0, 0.72, 1.5, 0, 0, 0, 'stone');
+  // 2.4m tall wall at x = 3.0, z = -1.5 (front face at z = -0.9)
+  world.addOBB(3.0, 1.2, -1.5, 2.0, 2.4, 1.2, 0, 0, 0, 'stone');
+
+  const out = createEmptyLedgeProbe();
+  const moveFwd = new THREE.Vector3(0, 0, -1);
+
+  probeClimbableLedge(world, new THREE.Vector3(0, 0.85, -0.32), moveFwd, 0, out);
+  assert.equal(out.found, true);
+  assert.ok(Math.abs(out.topY - 0.72) < 0.02);
+  assert.ok(out.wallNormal.z > 0.9);
+
+  probeClimbableLedge(world, new THREE.Vector3(3.0, 0.85, -0.45), moveFwd, 0, out);
+  assert.equal(out.found, false);
+});
+
+test('probeWallContacts detects front and side walls for hand bracing and push-off', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 20, 1.0, 20, 0, 0, 0, 'floor');
+  // Tall wall right in front at z = -1.0 (face at z = -0.75)
+  world.addOBB(0, 1.2, -1.0, 4.0, 2.4, 0.5, 0, 0, 0, 'stone');
+
+  const out = createEmptyWallProbe();
+  const chestPos = new THREE.Vector3(0, 1.25, -0.35);
+  const fwd = new THREE.Vector3(0, 0, -1);
+  const right = new THREE.Vector3(1, 0, 0);
+  const moveFwd = new THREE.Vector3(0, 0, -1);
+
+  probeWallContacts(world, chestPos, fwd, right, moveFwd, 1.0, 0, out);
+  assert.equal(out.frontBlocked, true);
+  assert.ok(out.frontDist < 0.5);
+  assert.ok(out.left.active || out.right.active);
+  assert.ok(Math.max(out.left.pushStrength, out.right.pushStrength) > 0.3);
+});
+
+test('probeClimbableLedge rejects stepped staircases (even untagged steep steps)', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 20, 1.0, 20, 0, 0, 0, 'floor');
+  // Steep 0.27m x 0.48m stairs tagged 'stone' (untagged) to test purely geometric rejection
+  for (let i = 0; i < 6; i++) {
+    const h = (i + 1) * 0.27;
+    const z = -1.0 - i * 0.48;
+    world.addOBB(0, h * 0.5, z, 3.0, h, 0.48, 0, 0, 0, 'stone');
+  }
+
+  const out = createEmptyLedgeProbe();
+  const moveFwd = new THREE.Vector3(0, 0, -1);
+
+  // Stand right before step 1 (face at z = -0.76) -> step 2 is 0.54m high at z = -1.24 (within 0.76m!)
+  probeClimbableLedge(world, new THREE.Vector3(0, 0.85, -0.56), moveFwd, 0, out);
+  assert.equal(out.found, false, 'Intermediate steps must never trigger hand mantle climb');
+});
+

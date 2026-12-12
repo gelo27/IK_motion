@@ -1,0 +1,1093 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { ProceduralAudio } from './audio/ProceduralAudio';
+import { classifyLandingImpact, evaluateLandingCurve, GaitController } from './character/GaitController';
+import { HumanoidRig } from './character/HumanoidRig';
+import { RagdollPhysics } from './character/RagdollPhysics';
+import { dampValue, wrapAngle } from './math/spring';
+import type {
+  HudTelemetry,
+  InputState,
+  QualityPreset,
+  RaycastHit,
+  SimulationParams,
+  TeleportId,
+} from './types';
+import { ARENA_TELEPORTS, ArenaBuilder } from './world/ArenaBuilder';
+import { CollisionWorld } from './world/CollisionWorld';
+
+const _camFwd = new THREE.Vector3();
+const _camRight = new THREE.Vector3();
+const _moveDir = new THREE.Vector3();
+const _desiredCamPos = new THREE.Vector3();
+const _camRayDir = new THREE.Vector3();
+const _camHit: RaycastHit = {
+  dist: 0,
+  point: new THREE.Vector3(),
+  normal: new THREE.Vector3(),
+  collider: null as never,
+};
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _armDir = new THREE.Vector3();
+const _tangent = new THREE.Vector3();
+const _closest = new THREE.Vector3();
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
+function detectMobileDevice(): boolean {
+  return (
+    window.matchMedia?.('(pointer: coarse)').matches ||
+    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+  );
+}
+
+export class SimulationEngine {
+  public readonly isSoftwareGl: boolean;
+  public readonly isMobileDevice: boolean;
+
+  private container: HTMLElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private dirLight: THREE.DirectionalLight;
+  private envMap: THREE.Texture;
+
+  private world = new CollisionWorld();
+  private arena: ArenaBuilder;
+  private ragdoll = new RagdollPhysics();
+  private gait = new GaitController();
+  private rig: HumanoidRig;
+  private audio = new ProceduralAudio();
+
+  public params: SimulationParams;
+  public input: InputState = {
+    moveX: 0,
+    moveZ: 0,
+    sprint: false,
+    jumpQueued: false,
+  };
+
+  private camYaw = 0.35;
+  private camPitch = 0.36;
+  private camDist = 5.8;
+  private smoothCamTarget = new THREE.Vector3(0, 1.24, 0);
+  private smoothCamPos = new THREE.Vector3(2, 3, 5.8);
+  private smoothCamFloorY = 0.02;
+  private camShakeTrauma = 0;
+
+  private frameId = 0;
+  private timerId = 0;
+  private disposed = false;
+  private lastTimeMs = performance.now();
+  private accumulator = 0;
+  private elapsedSimTime = 0;
+
+  private fpsAccum = 0;
+  private fpsFrames = 0;
+  private currentFps = 60;
+  private lastTelemetryTime = 0;
+  private latestSlopeDeg = 0;
+  private latestState: HudTelemetry['state'] = 'idle';
+
+  private onTelemetry?: (data: HudTelemetry) => void;
+
+  // Input tracking
+  private keys: Record<string, boolean> = {};
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private lastPinchDist = 0;
+
+  constructor(
+    container: HTMLElement,
+    initialParams: SimulationParams,
+    onTelemetry?: (data: HudTelemetry) => void
+  ) {
+    this.container = container;
+    this.params = { ...initialParams };
+    this.onTelemetry = onTelemetry;
+
+    this.isSoftwareGl = detectSoftwareWebGL();
+    this.isMobileDevice = detectMobileDevice();
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x090f1c);
+    this.scene.fog = new THREE.FogExp2(0x090f1c, 0.017);
+
+    const w = Math.max(1, container.clientWidth);
+    const h = Math.max(1, container.clientHeight);
+    this.camera = new THREE.PerspectiveCamera(54, w / h, 0.1, 140);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl && this.params.quality !== 'mobile',
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setSize(w, h);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(this.renderer.domElement);
+
+    // Studio IBL environment map
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envMap = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = this.envMap;
+    pmrem.dispose();
+
+    // 3-point warm/cool lighting
+    const hemiLight = new THREE.HemisphereLight(0xbbe6fd, 0x162032, 0.72);
+    this.scene.add(hemiLight);
+
+    this.dirLight = new THREE.DirectionalLight(0xfff7ed, 1.15);
+    this.dirLight.position.set(14, 24, 16);
+    this.dirLight.shadow.camera.near = 2;
+    this.dirLight.shadow.camera.far = 64;
+    const d = 16;
+    this.dirLight.shadow.camera.left = -d;
+    this.dirLight.shadow.camera.right = d;
+    this.dirLight.shadow.camera.top = d;
+    this.dirLight.shadow.camera.bottom = -d;
+    this.dirLight.shadow.bias = -0.0005;
+    this.dirLight.shadow.normalBias = 0.02;
+    this.scene.add(this.dirLight);
+    this.scene.add(this.dirLight.target);
+
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.38);
+    rimLight.position.set(-12, 9, -15);
+    this.scene.add(rimLight);
+
+    const maxAniso = this.isSoftwareGl ? 1 : Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    this.arena = new ArenaBuilder(this.scene, this.world, maxAniso);
+    this.rig = new HumanoidRig(this.scene);
+
+    this.applyQualityPreset(this.params.quality);
+    this.resetAtTeleport('center');
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.bindEvents();
+    this.startLoop();
+  }
+
+  public applyQualityPreset(preset: QualityPreset): void {
+    this.params.quality = preset;
+    if (this.isSoftwareGl) {
+      this.renderer.setPixelRatio(1);
+      this.renderer.shadowMap.enabled = false;
+      this.dirLight.castShadow = false;
+      return;
+    }
+
+    const useMobile = preset === 'mobile' || (preset === 'auto' && this.isMobileDevice);
+    if (useMobile) {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      this.renderer.shadowMap.enabled = true;
+      this.dirLight.castShadow = true;
+      this.dirLight.shadow.mapSize.set(1024, 1024);
+    } else {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.renderer.shadowMap.enabled = true;
+      this.dirLight.castShadow = true;
+      this.dirLight.shadow.mapSize.set(2048, 2048);
+    }
+    this.dirLight.shadow.map?.dispose();
+    this.dirLight.shadow.map = null;
+  }
+
+  public updateParams(next: Partial<SimulationParams>): void {
+    const prevQuality = this.params.quality;
+    Object.assign(this.params, next);
+    this.audio.enabled = this.params.soundEnabled;
+    this.arena.sweeperGroup.visible = this.params.sweeperEnabled;
+    if (next.quality && next.quality !== prevQuality) {
+      this.applyQualityPreset(next.quality);
+    }
+  }
+
+  public setJoystickInput(x: number, y: number, sprintFromRim: boolean): void {
+    this.input.moveX = x;
+    this.input.moveZ = y;
+    this.input.sprint = sprintFromRim || !!(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
+  }
+
+  public triggerJump(): void {
+    this.audio.unlock();
+    this.input.jumpQueued = true;
+  }
+
+  public toggleRagdoll(): boolean {
+    this.audio.unlock();
+    this.ragdoll.ragdollMode = !this.ragdoll.ragdollMode;
+    this.ragdoll.autoRecoverEligible = false;
+    this.ragdoll.autoRecoverTimer = 0;
+    if (this.ragdoll.ragdollMode) {
+      const horizSpeedSq =
+        this.ragdoll.pelvis.vel.x * this.ragdoll.pelvis.vel.x +
+        this.ragdoll.pelvis.vel.z * this.ragdoll.pelvis.vel.z;
+      if (horizSpeedSq < 0.8) {
+        const fwd = this.ragdoll.anchors.fwd;
+        const right = this.ragdoll.anchors.right;
+        this.ragdoll.chest.vel.x += fwd.x * 1.4 + right.x * 0.65;
+        this.ragdoll.chest.vel.z += fwd.z * 1.4 + right.z * 0.65;
+        this.ragdoll.head.vel.x += fwd.x * 1.8 + right.x * 0.9;
+        this.ragdoll.head.vel.z += fwd.z * 1.8 + right.z * 0.9;
+      }
+    } else {
+      // Smooth progressive recovery into standing balance
+      this.ragdoll.getUpBlend = 0.05;
+      this.ragdoll.pelvis.vel.y += 2.6;
+      this.ragdoll.airTime = 0;
+      this.ragdoll.airFlailIntensity = 0;
+      this.ragdoll.slipOffTimer = 0;
+      this.ragdoll.isJumpAirborne = false;
+      this.ragdoll.stumbleTimer = 0;
+      this.gait.resetAt(
+        this.ragdoll.lFoot.pos,
+        this.ragdoll.rFoot.pos,
+        this.ragdoll.lKnee.pos,
+        this.ragdoll.rKnee.pos
+      );
+    }
+    this.pushTelemetry(true);
+    return this.ragdoll.ragdollMode;
+  }
+
+  public throwBall(): void {
+    this.audio.unlock();
+    const target = this.ragdoll.pelvis.pos.clone().add(new THREE.Vector3(0, 0.35, 0));
+    this.arena.spawnBall(target, this.camYaw);
+  }
+
+  public resetProps(): void {
+    this.arena.spawnCrates();
+    this.arena.clearBalls();
+  }
+
+  public resetAtTeleport(id: TeleportId): void {
+    const tp = ARENA_TELEPORTS[id] ?? ARENA_TELEPORTS.center;
+    this.ragdoll.resetAt(tp.x, tp.y, tp.z, tp.yaw);
+    this.gait.resetAt(
+      this.ragdoll.lFoot.pos,
+      this.ragdoll.rFoot.pos,
+      this.ragdoll.lKnee.pos,
+      this.ragdoll.rKnee.pos
+    );
+    this.smoothCamFloorY = tp.y;
+    this.smoothCamTarget.set(tp.x, tp.y + 1.24, tp.z);
+    this.camYaw = id === 'center' ? 0.55 : wrapAngle(tp.yaw + Math.PI + 0.35);
+    const cosP = Math.cos(this.camPitch);
+    this.smoothCamPos.set(
+      this.smoothCamTarget.x + Math.sin(this.camYaw) * cosP * this.camDist,
+      Math.max(0.35, this.smoothCamTarget.y + Math.sin(this.camPitch) * this.camDist),
+      this.smoothCamTarget.z + Math.cos(this.camYaw) * cosP * this.camDist
+    );
+    this.rig.sync(this.ragdoll, this.gait, this.params.showIkDebug);
+    this.pushTelemetry(true);
+  }
+
+  private handleResize = (): void => {
+    if (this.disposed) return;
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private handleKeyDown = (e: KeyboardEvent): void => {
+    this.keys[e.code] = true;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      this.triggerJump();
+    } else if (e.code === 'KeyR') {
+      this.toggleRagdoll();
+    } else if (e.code === 'KeyF') {
+      this.throwBall();
+    }
+  };
+
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    this.keys[e.code] = false;
+  };
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    this.audio.unlock();
+    this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.activePointers.size === 2) {
+      const pts = Array.from(this.activePointers.values());
+      this.lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    }
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    const prev = this.activePointers.get(e.pointerId);
+    if (!prev) return;
+
+    if (this.activePointers.size === 1) {
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      this.camYaw -= dx * 0.0068;
+      this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0058, 0.08, 1.32);
+    } else if (this.activePointers.size === 2) {
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const pts = Array.from(this.activePointers.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (this.lastPinchDist > 0) {
+        const delta = this.lastPinchDist - dist;
+        this.camDist = THREE.MathUtils.clamp(this.camDist + delta * 0.015, 2.8, 13.5);
+      }
+      this.lastPinchDist = dist;
+      return;
+    }
+
+    prev.x = e.clientX;
+    prev.y = e.clientY;
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    this.activePointers.delete(e.pointerId);
+    if (this.activePointers.size < 2) {
+      this.lastPinchDist = 0;
+    }
+  };
+
+  private handleWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    this.camDist = THREE.MathUtils.clamp(this.camDist + e.deltaY * 0.004, 2.8, 13.5);
+  };
+
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private bindEvents(): void {
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+
+    const canvas = this.renderer.domElement;
+    canvas.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointermove', this.handlePointerMove);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
+    canvas.addEventListener('wheel', this.handleWheel, { passive: false });
+    canvas.addEventListener('webglcontextlost', this.handleContextLost);
+  }
+
+  private startLoop(): void {
+    const tick = () => {
+      if (this.disposed) return;
+
+      const now = performance.now();
+      const rawDt = (now - this.lastTimeMs) / 1000;
+      this.lastTimeMs = now;
+      const frameDt = Math.min(0.05, Math.max(0.001, rawDt));
+
+      this.fpsAccum += frameDt;
+      this.fpsFrames += 1;
+      if (this.fpsAccum >= 0.4) {
+        this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
+        this.fpsAccum = 0;
+        this.fpsFrames = 0;
+      }
+
+      // Fixed-timestep physics accumulator (120Hz physics stability on 60Hz/120Hz/mobile)
+      const fixedDt = 1 / 120;
+      this.accumulator = Math.min(this.accumulator + frameDt, fixedDt * 6);
+      while (this.accumulator >= fixedDt) {
+        this.stepPhysics(fixedDt, now);
+        this.accumulator -= fixedDt;
+      }
+
+      this.rig.sync(this.ragdoll, this.gait, this.params.showIkDebug);
+      this.updateCamera(frameDt);
+      this.updateShadowFrustum();
+
+      this.renderer.render(this.scene, this.camera);
+
+      if (now - this.lastTelemetryTime >= 110) {
+        this.pushTelemetry(false);
+        this.lastTelemetryTime = now;
+      }
+
+      if (this.isSoftwareGl) {
+        this.afterDraw(tick);
+      } else {
+        this.frameId = requestAnimationFrame(tick);
+      }
+    };
+
+    if (this.isSoftwareGl) {
+      this.timerId = window.setTimeout(tick, 16);
+    } else {
+      this.frameId = requestAnimationFrame(tick);
+    }
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (!gl.fenceSync) {
+      this.timerId = window.setTimeout(cb, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
+      const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+      if (state === gl.UNSIGNALED) {
+        this.timerId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.timerId = window.setTimeout(cb, 80);
+      }
+    };
+    this.timerId = window.setTimeout(poll, 5);
+  }
+
+  private stepPhysics(dt: number, nowMs: number): void {
+    this.elapsedSimTime += dt;
+
+    // Combine keyboard + joystick input
+    let inX = this.input.moveX;
+    let inZ = this.input.moveZ;
+    if (this.keys['KeyW'] || this.keys['ArrowUp']) inZ -= 1;
+    if (this.keys['KeyS'] || this.keys['ArrowDown']) inZ += 1;
+    if (this.keys['KeyA'] || this.keys['ArrowLeft']) inX -= 1;
+    if (this.keys['KeyD'] || this.keys['ArrowRight']) inX += 1;
+
+    const inLen = Math.hypot(inX, inZ);
+    if (inLen > 1) {
+      inX /= inLen;
+      inZ /= inLen;
+    }
+
+    _camFwd.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
+    _camRight.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
+    _moveDir.set(0, 0, 0).addScaledVector(_camRight, inX).addScaledVector(_camFwd, -inZ);
+
+    const moveMag = Math.min(1, _moveDir.length());
+    if (moveMag > 0.05) {
+      _moveDir.divideScalar(_moveDir.length());
+    } else {
+      _moveDir.set(0, 0, 0);
+    }
+
+    const isSprinting = this.input.sprint || !!(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
+    let targetSpeed = this.params.walkSpeed * (isSprinting ? 1.55 : 1.0) * moveMag;
+
+    if (this.ragdoll.hitStun > 0) {
+      this.ragdoll.hitStun = Math.max(0, this.ragdoll.hitStun - dt);
+    }
+
+    const anchors = this.ragdoll.updateAnchors(
+      this.gait.pelvisTwist,
+      this.gait.shoulderTwist,
+      this.gait.pelvicList
+    );
+
+    const terrainProbe = this.gait.probeTerrain(
+      this.world,
+      this.ragdoll.pelvis.pos,
+      _moveDir,
+      moveMag > 0.08
+    );
+
+    // Biomechanical speed pacing on stairs and steep slopes so footfalls stay synced to treads
+    if (terrainProbe.isStairAscent || terrainProbe.isStairDescent) {
+      const stairCap = isSprinting ? 2.55 : 2.05;
+      targetSpeed = Math.min(targetSpeed, stairCap * moveMag);
+    } else if (terrainProbe.isSlope && terrainProbe.slopeGrade > 0.10) {
+      targetSpeed *= 0.86;
+    }
+
+    let turnRate = 0;
+    if (!this.ragdoll.ragdollMode) {
+      if (this.gait.mantle.active) {
+        const diff = wrapAngle(this.gait.mantle.targetYaw - this.ragdoll.facingYaw);
+        const deltaYaw = THREE.MathUtils.clamp(diff * Math.min(1, dt * 12), -8 * dt, 8 * dt);
+        this.ragdoll.facingYaw = wrapAngle(this.ragdoll.facingYaw + deltaYaw);
+        this.ragdoll.pivotLimbsAroundPelvis(deltaYaw, null, null);
+      } else if (moveMag > 0.08) {
+        const targetYaw = Math.atan2(_moveDir.x, _moveDir.z);
+        const diff = wrapAngle(targetYaw - this.ragdoll.facingYaw);
+        const maxStep = 5.8 * dt;
+        const deltaYaw = THREE.MathUtils.clamp(diff * Math.min(1, dt * 8.5), -maxStep, maxStep);
+        this.ragdoll.facingYaw = wrapAngle(this.ragdoll.facingYaw + deltaYaw);
+        turnRate = deltaYaw / dt;
+
+        this.ragdoll.pivotLimbsAroundPelvis(
+          deltaYaw,
+          this.gait.left.isSwing ? this.gait.left.swingStartPos : null,
+          this.gait.right.isSwing ? this.gait.right.swingStartPos : null
+        );
+      }
+    }
+
+    this.ragdoll.groundY = Math.max(0, terrainProbe.centerY);
+    this.latestSlopeDeg = Math.round(terrainProbe.slopeDegrees);
+    if (this.ragdoll.jumpTimer > 0) this.ragdoll.jumpTimer = Math.max(0, this.ragdoll.jumpTimer - dt);
+    if (this.ragdoll.slipOffTimer > 0) this.ragdoll.slipOffTimer = Math.max(0, this.ragdoll.slipOffTimer - dt);
+    if (this.ragdoll.stumbleTimer > 0) this.ragdoll.stumbleTimer = Math.max(0, this.ragdoll.stumbleTimer - dt);
+
+    this.ragdoll.wasGrounded = this.ragdoll.grounded;
+    const distToGround = this.ragdoll.pelvis.pos.y - terrainProbe.centerY;
+    let groundThreshold = terrainProbe.slopeGrade < -0.06 || terrainProbe.isStairDescent ? 1.32 : 1.15;
+    if (this.ragdoll.airFlailIntensity > 0.25) {
+      groundThreshold = Math.min(groundThreshold, 0.98);
+    }
+    const clearingSlipLedge =
+      this.ragdoll.slipOffTimer > 0 && Math.abs(terrainProbe.centerY - this.ragdoll.slipStartGroundY) < 0.25;
+    this.ragdoll.grounded =
+      !this.ragdoll.ragdollMode &&
+      (this.gait.mantle.active ||
+        (this.ragdoll.jumpTimer <= 0 &&
+          !clearingSlipLedge &&
+          terrainProbe.centerY > -9 &&
+          distToGround < groundThreshold));
+
+    if (!this.ragdoll.grounded && !this.ragdoll.ragdollMode) {
+      this.ragdoll.minVelY = Math.min(this.ragdoll.minVelY, this.ragdoll.pelvis.vel.y);
+      this.ragdoll.airTime += dt;
+      const highFall =
+        (!this.ragdoll.isJumpAirborne && this.ragdoll.airTime > 0.14 && this.ragdoll.pelvis.vel.y < -2.8) ||
+        (this.ragdoll.airTime > 0.42 && this.ragdoll.pelvis.vel.y < -9.8);
+      if (this.ragdoll.hitStun > 0.15 || highFall) {
+        this.ragdoll.airFlailIntensity = Math.min(1.0, this.ragdoll.airFlailIntensity + dt * 5.0);
+      }
+    }
+
+    // GTA 4-5 Euphoria Touchdown Resolution: actively balance & stumble-recover by default; ragdoll ONLY in extreme cases
+    if (this.ragdoll.grounded && !this.ragdoll.wasGrounded && !this.gait.mantle.active) {
+      const impactSpeed = Math.max(0, -this.ragdoll.minVelY);
+      const preImpactFlail = this.ragdoll.airFlailIntensity;
+      const horizImpact = Math.hypot(this.ragdoll.pelvis.vel.x, this.ragdoll.pelvis.vel.z);
+      const torsoUpright = THREE.MathUtils.clamp(
+        (this.ragdoll.chest.pos.y - this.ragdoll.pelvis.pos.y) / 0.40,
+        -1,
+        1
+      );
+      const bodyTiltPenalty = (1 - Math.max(0, torsoUpright)) * 4.5;
+      const effectiveImpact = impactSpeed + preImpactFlail * 1.1 + bodyTiltPenalty;
+
+      const extremeDrop = effectiveImpact >= 10.4 || impactSpeed >= 9.6;
+      const extremeCrashTilt = torsoUpright < 0.62 && impactSpeed >= 3.8;
+      const extremeKnockbackSlam =
+        this.ragdoll.hitStun > 0.30 && (impactSpeed >= 7.0 || (horizImpact >= 4.2 && torsoUpright < 0.80));
+      const triggerImpactRagdoll = extremeDrop || extremeCrashTilt || extremeKnockbackSlam;
+
+      if (triggerImpactRagdoll) {
+        this.ragdoll.ragdollMode = true;
+        this.ragdoll.grounded = false;
+        this.ragdoll.autoRecoverEligible = true;
+        this.ragdoll.autoRecoverTimer = 0;
+        this.ragdoll.landingTier = 0;
+        this.ragdoll.landingTimer = 0;
+        this.ragdoll.landingDuration = 0;
+        this.ragdoll.landingSquash = 0;
+
+        let tx = this.ragdoll.pelvis.vel.x;
+        let tz = this.ragdoll.pelvis.vel.z;
+        const tLen = Math.hypot(tx, tz);
+        if (tLen > 0.15) {
+          tx /= tLen;
+          tz /= tLen;
+        } else if (this.ragdoll.slipDir.lengthSq() > 0.1) {
+          tx = this.ragdoll.slipDir.x;
+          tz = this.ragdoll.slipDir.z;
+        } else {
+          tx = anchors.fwd.x;
+          tz = anchors.fwd.z;
+        }
+        const tumbleAmp = Math.min(2.6, 0.9 + impactSpeed * 0.16);
+        this.ragdoll.chest.vel.x += tx * tumbleAmp;
+        this.ragdoll.chest.vel.z += tz * tumbleAmp;
+        this.ragdoll.head.vel.x += tx * tumbleAmp * 1.15;
+        this.ragdoll.head.vel.z += tz * tumbleAmp * 1.15;
+
+        this.camShakeTrauma = Math.max(this.camShakeTrauma, Math.min(0.42, 0.16 + impactSpeed * 0.025));
+        this.audio.playImpact(Math.min(2.2, Math.max(0.75, impactSpeed * 0.25)));
+      } else {
+        let profile = classifyLandingImpact(impactSpeed);
+        if (preImpactFlail > 0.35 && profile.tier < 2) {
+          profile = classifyLandingImpact(4.6);
+        }
+        if (preImpactFlail > 0.35 || horizImpact > 1.5 || impactSpeed >= 3.2) {
+          this.ragdoll.stumbleTimer = Math.max(
+            this.ragdoll.stumbleTimer,
+            preImpactFlail > 0.45 || horizImpact > 1.8 ? 0.62 : 0.38
+          );
+        }
+        if (profile.tier > 0) {
+          this.ragdoll.landingTier = profile.tier;
+          this.ragdoll.landingTimer = 0;
+          this.ragdoll.landingDuration = profile.duration;
+          this.ragdoll.landingImpactVel = impactSpeed;
+          this.ragdoll.landingSquash = Math.max(this.ragdoll.landingSquash, profile.squash);
+
+          const footDiff = this.ragdoll.rFoot.pos.y - this.ragdoll.lFoot.pos.y;
+          if (Math.abs(footDiff) > 0.035) {
+            this.ragdoll.landingSide = footDiff > 0 ? -1 : 1;
+          } else {
+            const lFwd = _v1.copy(this.ragdoll.lFoot.pos).sub(this.ragdoll.pelvis.pos).dot(anchors.fwd);
+            const rFwd = _v2.copy(this.ragdoll.rFoot.pos).sub(this.ragdoll.pelvis.pos).dot(anchors.fwd);
+            this.ragdoll.landingSide = Math.abs(lFwd - rFwd) > 0.04 ? (lFwd > rFwd ? -1 : 1) : 0;
+          }
+          this.ragdoll.landingBalanceTimer = profile.tier === 1 ? 0.20 : profile.tier === 2 ? 0.42 : 0.65;
+
+          const vertKeep = profile.tier === 3 ? 0.36 : profile.tier === 2 ? 0.45 : 0.55;
+          this.ragdoll.pelvis.vel.y *= vertKeep;
+          const torsoDrop = profile.tier === 3 ? 0.24 : profile.tier === 2 ? 0.26 : 0.20;
+          this.ragdoll.chest.vel.y = this.ragdoll.pelvis.vel.y - impactSpeed * torsoDrop;
+          this.ragdoll.head.vel.y = this.ragdoll.pelvis.vel.y - impactSpeed * (torsoDrop + 0.04);
+          this.ragdoll.lHand.vel.y -= impactSpeed * 0.16;
+          this.ragdoll.rHand.vel.y -= impactSpeed * 0.16;
+
+          if (this.ragdoll.landingSide !== 0) {
+            this.ragdoll.chest.vel.addScaledVector(anchors.right, this.ragdoll.landingSide * impactSpeed * 0.12);
+          }
+          if (profile.tier === 2) {
+            this.camShakeTrauma = Math.max(this.camShakeTrauma, 0.12);
+          } else if (profile.tier === 3) {
+            this.camShakeTrauma = Math.max(this.camShakeTrauma, Math.min(0.32, impactSpeed * 0.036));
+            if (impactSpeed >= 9.0) {
+              this.ragdoll.stumbleTimer = Math.max(this.ragdoll.stumbleTimer, 0.42);
+            }
+          }
+          this.audio.playImpact(Math.min(2.2, impactSpeed * 0.25));
+          this.gait.left.plantedPos.copy(this.ragdoll.lFoot.pos);
+          this.gait.right.plantedPos.copy(this.ragdoll.rFoot.pos);
+        }
+      }
+
+      this.ragdoll.minVelY = 0;
+      this.ragdoll.airTime = 0;
+      this.ragdoll.airFlailIntensity = 0;
+      this.ragdoll.isJumpAirborne = false;
+      this.ragdoll.slipOffTimer = 0;
+    } else if (this.ragdoll.grounded) {
+      this.ragdoll.airTime = 0;
+      this.ragdoll.airFlailIntensity = 0;
+      this.ragdoll.isJumpAirborne = false;
+    }
+
+    let landingProgress = 0;
+    let landingSpeedScale = 1.0;
+    if (this.ragdoll.landingTier > 0 && this.ragdoll.landingDuration > 0) {
+      this.ragdoll.landingTimer += dt;
+      landingProgress = Math.min(1, this.ragdoll.landingTimer / this.ragdoll.landingDuration);
+      const prof = classifyLandingImpact(this.ragdoll.landingImpactVel);
+      landingSpeedScale = THREE.MathUtils.lerp(prof.speedScale, 1.0, Math.min(1, landingProgress * 1.15));
+      if (this.ragdoll.landingTimer >= this.ragdoll.landingDuration) {
+        this.ragdoll.landingTier = 0;
+        this.ragdoll.landingTimer = 0;
+        this.ragdoll.landingDuration = 0;
+        this.ragdoll.landingSquash = 0;
+        landingProgress = 0;
+      }
+    } else {
+      this.ragdoll.landingSquash *= Math.max(0, 1 - 7.5 * dt);
+    }
+
+    if (this.ragdoll.landingBalanceTimer > 0) {
+      this.ragdoll.landingBalanceTimer = Math.max(0, this.ragdoll.landingBalanceTimer - dt);
+    } else {
+      this.ragdoll.landingSide = 0;
+    }
+
+    // Jump trigger
+    if (this.input.jumpQueued && !this.ragdoll.ragdollMode && this.ragdoll.grounded && !this.gait.mantle.active) {
+      const jumpVel = 9.3;
+      this.ragdoll.jumpTimer = 0.26;
+      this.ragdoll.isJumpAirborne = true;
+      this.ragdoll.stumbleTimer = 0;
+      this.ragdoll.slipOffTimer = 0;
+      this.ragdoll.airTime = 0;
+      this.ragdoll.airFlailIntensity = 0;
+      this.ragdoll.slipDir.set(0, 0, 0);
+      this.ragdoll.grounded = false;
+      this.ragdoll.minVelY = 0;
+      this.ragdoll.landingTier = 0;
+      this.ragdoll.landingTimer = 0;
+      this.ragdoll.landingDuration = 0;
+      this.ragdoll.landingSquash = 0;
+      for (const n of this.ragdoll.allNodes) {
+        n.vel.y = Math.max(n.vel.y, jumpVel);
+      }
+      this.ragdoll.lHand.vel.y += 1.8;
+      this.ragdoll.rHand.vel.y += 1.8;
+      this.gait.left.isSwing = false;
+      this.gait.right.isSwing = false;
+      this.audio.playJump();
+    }
+    this.input.jumpQueued = false;
+
+    const gaitOut = this.gait.update(
+      dt,
+      this.world,
+      this.params,
+      this.ragdoll.pelvis.pos,
+      this.ragdoll.pelvis.vel,
+      anchors.lHip,
+      anchors.rHip,
+      anchors.lShoulder,
+      anchors.rShoulder,
+      anchors.fwd,
+      anchors.right,
+      _moveDir,
+      moveMag,
+      turnRate,
+      this.ragdoll.grounded,
+      this.ragdoll.hitStun,
+      this.ragdoll.landingSquash,
+      this.ragdoll.landingSide,
+      this.ragdoll.landingBalanceTimer,
+      this.ragdoll.ragdollMode,
+      this.ragdoll.getUpBlend,
+      this.elapsedSimTime,
+      this.ragdoll.landingTier,
+      landingProgress,
+      this.ragdoll.airTime,
+      this.ragdoll.airFlailIntensity,
+      this.ragdoll.slipDir,
+      this.ragdoll.stumbleTimer
+    );
+
+    // Off-edge loss-of-support triggers active airborne slip & Euphoria balance-flail (NEVER mid-air ragdoll!)
+    if (
+      !this.ragdoll.ragdollMode &&
+      !gaitOut.mantleActive &&
+      gaitOut.edgeInstability >= 1.0 &&
+      this.ragdoll.slipOffTimer <= 0 &&
+      this.ragdoll.airFlailIntensity < 0.85
+    ) {
+      this.ragdoll.slipOffTimer = 0.28;
+      this.ragdoll.slipStartGroundY = this.ragdoll.groundY;
+      this.ragdoll.grounded = false;
+      this.ragdoll.isJumpAirborne = false;
+      this.ragdoll.airTime = 0;
+      this.ragdoll.minVelY = Math.min(0, this.ragdoll.pelvis.vel.y);
+      this.ragdoll.airFlailIntensity = 1.0;
+      this.ragdoll.slipDir.copy(gaitOut.unsupportedFallDir);
+      this.ragdoll.landingTier = 0;
+      this.ragdoll.landingTimer = 0;
+      this.ragdoll.landingDuration = 0;
+      this.ragdoll.landingSquash = 0;
+
+      const fx = gaitOut.unsupportedFallDir.x;
+      const fz = gaitOut.unsupportedFallDir.z;
+      this.ragdoll.pelvis.vel.x += fx * 2.05;
+      this.ragdoll.pelvis.vel.z += fz * 2.05;
+      this.ragdoll.pelvis.vel.y -= 1.15;
+      this.ragdoll.chest.vel.x += fx * 2.25;
+      this.ragdoll.chest.vel.z += fz * 2.25;
+      this.ragdoll.head.vel.x += fx * 2.35;
+      this.ragdoll.head.vel.z += fz * 2.35;
+      this.camShakeTrauma = Math.max(this.camShakeTrauma, 0.08);
+      this.audio.playStep(0.95, 'wood');
+      this.latestState = 'airborne';
+    } else {
+      this.latestState = gaitOut.locomotionState;
+    }
+
+    // Automatic recovery once settled on the ground after an accidental edge fall
+    if (this.ragdoll.ragdollMode && this.ragdoll.autoRecoverEligible) {
+      const nearFloor = this.ragdoll.pelvis.pos.y <= this.ragdoll.groundY + 0.55;
+      const settled = this.ragdoll.pelvis.vel.lengthSq() < 0.70;
+      if (nearFloor && settled) {
+        this.ragdoll.autoRecoverTimer += dt;
+        if (this.ragdoll.autoRecoverTimer >= 1.65) {
+          this.ragdoll.ragdollMode = false;
+          this.ragdoll.autoRecoverEligible = false;
+          this.ragdoll.autoRecoverTimer = 0;
+          this.ragdoll.getUpBlend = 0.08;
+          this.ragdoll.pelvis.vel.y += 2.5;
+          this.gait.resetAt(
+            this.ragdoll.lFoot.pos,
+            this.ragdoll.rFoot.pos,
+            this.ragdoll.lKnee.pos,
+            this.ragdoll.rKnee.pos
+          );
+        }
+      } else {
+        this.ragdoll.autoRecoverTimer = 0;
+      }
+    }
+
+    for (const ev of gaitOut.stepEvents) {
+      this.audio.playStep(ev.strength, ev.surfaceType);
+    }
+
+    if (!this.ragdoll.ragdollMode) {
+      const pushPulse = 1.0 + 0.055 * Math.cos(this.gait.cycle * Math.PI * 4) * this.gait.strideWeight;
+      let desiredVx = _moveDir.x * targetSpeed * pushPulse * landingSpeedScale;
+      let desiredVz = _moveDir.z * targetSpeed * pushPulse * landingSpeedScale;
+
+      // Biomechanical hand wall push-off: cancel into-wall crush at arm's reach and push back cleanly if compressed
+      if (!gaitOut.mantleActive && gaitOut.wallPushStrength > 0.02) {
+        const pushNx = gaitOut.wallPushDir.x;
+        const pushNz = gaitOut.wallPushDir.z;
+        const intoWall = desiredVx * pushNx + desiredVz * pushNz;
+        if (intoWall < 0) {
+          const braceWeight = Math.min(1, gaitOut.wallPushStrength * 4.5);
+          desiredVx -= pushNx * intoWall * braceWeight;
+          desiredVz -= pushNz * intoWall * braceWeight;
+        }
+        const pushExcess = Math.max(0, gaitOut.wallPushStrength - 0.34) / 0.66;
+        const pushSpeed = pushExcess * 1.25;
+        desiredVx += pushNx * pushSpeed;
+        desiredVz += pushNz * pushSpeed;
+      }
+
+      this.ragdoll.applyActiveLocomotionForces(
+        dt,
+        this.params.gravity,
+        this.params.stiffness,
+        desiredVx,
+        desiredVz,
+        gaitOut,
+        this.gait.left.targetPos,
+        this.gait.left.footVel,
+        this.gait.left.kneeTarget,
+        this.gait.left.kneeVel,
+        this.gait.right.targetPos,
+        this.gait.right.footVel,
+        this.gait.right.kneeTarget,
+        this.gait.right.kneeVel
+      );
+    }
+
+    this.ragdoll.integrateAndSolve(
+      dt,
+      this.params.gravity,
+      this.world,
+      this.gait.pelvisTwist,
+      this.gait.shoulderTwist,
+      this.gait.pelvicList,
+      nowMs,
+      (intensity) => this.audio.playImpact(intensity),
+      this.gait.left.isSwing || gaitOut.mantleActive,
+      this.gait.right.isSwing || gaitOut.mantleActive
+    );
+
+    this.stepDynamicProps(dt, nowMs);
+  }
+
+  private stepDynamicProps(dt: number, nowMs: number): void {
+    // Sweeper obstacle
+    if (this.params.sweeperEnabled) {
+      this.arena.sweeperAngle += dt * 2.25;
+      this.arena.sweeperGroup.rotation.y = this.arena.sweeperAngle;
+      _armDir.set(Math.cos(this.arena.sweeperAngle), 0, -Math.sin(this.arena.sweeperAngle));
+      const armCenter = this.arena.sweeperGroup.position;
+
+      for (const n of this.ragdoll.allNodes) {
+        _v1.copy(n.pos).sub(armCenter);
+        const proj = THREE.MathUtils.clamp(_v1.dot(_armDir), -2.7, 2.7);
+        _closest.copy(armCenter).addScaledVector(_armDir, proj);
+        _v2.copy(n.pos).sub(_closest);
+        const d = _v2.length();
+        const minD = n.r + 0.12;
+        if (d < minD && d > 1e-5) {
+          _v2.divideScalar(d);
+          n.pos.addScaledVector(_v2, minD - d);
+          _tangent.set(-_armDir.z, 0, _armDir.x).multiplyScalar(proj * 2.2);
+          n.vel.addScaledVector(_v2, 4.6).addScaledVector(_tangent, 0.85);
+          this.ragdoll.hitStun = 0.65;
+          this.camShakeTrauma = Math.min(0.45, this.camShakeTrauma + 0.22);
+          if (nowMs - this.ragdoll.lastImpactTime > 140) {
+            this.audio.playImpact(1.4);
+            this.ragdoll.lastImpactTime = nowMs;
+          }
+        }
+      }
+    }
+
+    // Crates
+    for (const cr of this.arena.crates) {
+      cr.vel.y -= this.params.gravity * dt;
+      cr.vel.multiplyScalar(Math.max(0, 1 - 1.5 * dt));
+      cr.pos.addScaledVector(cr.vel, dt);
+      this.world.resolveSphere(cr.pos, cr.vel, cr.half, 0.14, 0.82);
+
+      for (const n of this.ragdoll.allNodes) {
+        _v1.copy(n.pos).sub(cr.pos);
+        const dist = _v1.length();
+        const minD = n.r + cr.half * 1.15;
+        if (dist < minD && dist > 1e-5) {
+          _v1.divideScalar(dist);
+          const pen = minD - dist;
+          n.pos.addScaledVector(_v1, pen * 0.55);
+          cr.pos.addScaledVector(_v1, -pen * 0.45);
+          const relV = _v2.copy(n.vel).sub(cr.vel).dot(_v1);
+          if (relV < 0) {
+            n.vel.addScaledVector(_v1, -relV * 0.5);
+            cr.vel.addScaledVector(_v1, relV * 0.72);
+          }
+        }
+      }
+      cr.mesh.position.copy(cr.pos);
+    }
+
+    // Thrown balls
+    for (let i = this.arena.balls.length - 1; i >= 0; i--) {
+      const b = this.arena.balls[i];
+      b.life -= dt;
+      if (b.life <= 0) {
+        this.scene.remove(b.mesh);
+        this.arena.balls.splice(i, 1);
+        continue;
+      }
+      b.vel.y -= this.params.gravity * dt;
+      b.pos.addScaledVector(b.vel, dt);
+
+      if (this.world.resolveSphere(b.pos, b.vel, b.r, 0.55, 0.92) && b.vel.lengthSq() > 9) {
+        this.audio.playImpact(0.55);
+      }
+
+      for (const n of this.ragdoll.allNodes) {
+        _v1.copy(n.pos).sub(b.pos);
+        const dist = _v1.length();
+        const minD = n.r + b.r;
+        if (dist < minD && dist > 1e-5) {
+          _v1.divideScalar(dist);
+          const pen = minD - dist;
+          n.pos.addScaledVector(_v1, pen * 0.7);
+          b.pos.addScaledVector(_v1, -pen * 0.3);
+          const relV = _v2.copy(b.vel).sub(n.vel).dot(_v1);
+          if (relV > 0) {
+            n.vel.addScaledVector(_v1, relV * 1.25);
+            if (n !== this.ragdoll.pelvis) {
+              this.ragdoll.pelvis.vel.addScaledVector(_v1, relV * 0.45);
+            }
+            if (relV > 2.0) {
+              this.ragdoll.hitStun = Math.max(this.ragdoll.hitStun, Math.min(1.0, relV * 0.085));
+              this.camShakeTrauma = Math.min(0.45, this.camShakeTrauma + relV * 0.025);
+            }
+            b.vel.addScaledVector(_v1, -relV * 0.6);
+            this.audio.playImpact(Math.min(2.0, relV * 0.25));
+          }
+        }
+      }
+      b.mesh.position.copy(b.pos);
+    }
+  }
+
+  private updateCamera(dt: number): void {
+    const p = this.ragdoll.pelvis.pos;
+    this.smoothCamTarget.x = dampValue(this.smoothCamTarget.x, p.x, 8, dt);
+    this.smoothCamTarget.z = dampValue(this.smoothCamTarget.z, p.z, 8, dt);
+
+    if (this.ragdoll.grounded && !this.gait.mantle.active && !this.ragdoll.ragdollMode) {
+      // Decouple camera vertical follow from walk/run stride oscillation to eliminate camera jitter
+      this.smoothCamFloorY = dampValue(this.smoothCamFloorY, this.ragdoll.groundY, 5.5, dt);
+      let landCamDip = 0;
+      if (this.ragdoll.landingTier >= 2 && this.ragdoll.landingDuration > 0) {
+        const prog = Math.min(1, this.ragdoll.landingTimer / this.ragdoll.landingDuration);
+        landCamDip = evaluateLandingCurve(this.ragdoll.landingTier, prog) * this.ragdoll.landingSquash * 0.28;
+      }
+      this.smoothCamTarget.y = dampValue(this.smoothCamTarget.y, this.smoothCamFloorY + 1.24 - landCamDip, 6.5, dt);
+    } else {
+      this.smoothCamFloorY = dampValue(this.smoothCamFloorY, Math.max(0, p.y - 0.90), 8, dt);
+      this.smoothCamTarget.y = dampValue(this.smoothCamTarget.y, p.y + 0.35, 8, dt);
+    }
+
+    const cosP = Math.cos(this.camPitch);
+    _desiredCamPos.set(
+      this.smoothCamTarget.x + Math.sin(this.camYaw) * cosP * this.camDist,
+      Math.max(0.35, this.smoothCamTarget.y + Math.sin(this.camPitch) * this.camDist),
+      this.smoothCamTarget.z + Math.cos(this.camYaw) * cosP * this.camDist
+    );
+
+    // Wall/obstacle pull-in raycast so camera never clips inside stairs/ramps
+    _camRayDir.copy(_desiredCamPos).sub(this.smoothCamTarget);
+    const desiredLen = _camRayDir.length();
+    if (desiredLen > 0.2) {
+      _camRayDir.divideScalar(desiredLen);
+      const hit = this.world.raycast(this.smoothCamTarget, _camRayDir, desiredLen, _camHit);
+      if (hit && hit.dist < desiredLen && hit.dist > 0.6) {
+        _desiredCamPos.copy(this.smoothCamTarget).addScaledVector(_camRayDir, Math.max(0.75, hit.dist - 0.28));
+      }
+    }
+
+    this.smoothCamPos.x = dampValue(this.smoothCamPos.x, _desiredCamPos.x, 12, dt);
+    this.smoothCamPos.y = dampValue(this.smoothCamPos.y, _desiredCamPos.y, 12, dt);
+    this.smoothCamPos.z = dampValue(this.smoothCamPos.z, _desiredCamPos.z, 12, dt);
+
+    this.camera.position.copy(this.smoothCamPos);
+    this.camera.lookAt(this.smoothCamTarget);
+
+    if (this.camShakeTrauma > 0.001) {
+      const shake = this.camShakeTrauma * this.camShakeTrauma;
+      this.camera.rotation.z += (Math.random() - 0.5) * 0.03 * shake;
+      this.camera.rotation.x += (Math.random() - 0.5) * 0.02 * shake;
+      this.camShakeTrauma = Math.max(0, this.camShakeTrauma - dt * 1.8);
+    }
+  }
+
+  private updateShadowFrustum(): void {
+    const p = this.ragdoll.pelvis.pos;
+    this.dirLight.position.set(p.x + 14, p.y + 24, p.z + 16);
+    this.dirLight.target.position.copy(p);
+  }
+
+  private pushTelemetry(force: boolean): void {
+    if (!this.onTelemetry && !force) return;
+    const speed = Math.hypot(this.ragdoll.pelvis.vel.x, this.ragdoll.pelvis.vel.z);
+    this.onTelemetry?.({
+      state: this.latestState,
+      speed,
+      groundHeight: this.ragdoll.groundY,
+      slopeDegrees: this.latestSlopeDeg,
+      fps: this.currentFps,
+      ragdollActive: this.ragdoll.ragdollMode,
+      sweeperEnabled: this.params.sweeperEnabled,
+    });
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.timerId);
+
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
+
+    const canvas = this.renderer.domElement;
+    canvas.removeEventListener('pointerdown', this.handlePointerDown);
+    canvas.removeEventListener('wheel', this.handleWheel);
+    canvas.removeEventListener('webglcontextlost', this.handleContextLost);
+
+    this.rig.dispose();
+    this.arena.dispose();
+    this.audio.dispose();
+    this.envMap.dispose();
+    this.renderer.dispose();
+
+    if (canvas.parentElement === this.container) {
+      this.container.removeChild(canvas);
+    }
+  }
+}
