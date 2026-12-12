@@ -34,6 +34,7 @@ export const ARENA_TELEPORTS: Record<TeleportId, ArenaTeleport> = {
   bumps: { x: -0.8, y: 0.02, z: 2.2, yaw: 0 },
   beam: { x: 7.4, y: 0.72, z: 3.4, yaw: 0 },
   parkour: { x: 11.5, y: 0.02, z: -2.0, yaw: 0 },
+  ceiling: { x: -12, y: 0.02, z: 2.0, yaw: 0 },
 };
 
 function createGridTexture(maxAnisotropy: number): THREE.CanvasTexture {
@@ -256,6 +257,15 @@ export class ArenaBuilder {
     this.addObstacle(11.5, 0.78, 5.3, 2.8, 1.56, 2.6, woodMat, 0, 0, 0, 'wood', 0.92);
     // Tall 2.5m wall adjacent to parkour lane for hand-bracing & push-off
     this.addObstacle(14.0, 1.25, 2.0, 0.7, 2.5, 10.0, wallMat, 0, 0, 0, 'stone', 0.88);
+
+    // Progressive overhead clearance test: walk along +Z, from tall to low.
+    for (let i = 0; i < 3; i++) {
+      const clearance = [1.72, 1.52, 1.30][i];
+      const z = 4.4 + i * 2.2;
+      this.addObstacle(-12, clearance + 0.12, z, 2.6, 0.24, 2.2, woodMat, 0, 0, 0, 'wood', 0.9);
+      this.addObstacle(-13.2, clearance * 0.5, z, 0.20, clearance, 0.25, wallMat);
+      this.addObstacle(-10.8, clearance * 0.5, z, 0.20, clearance, 0.25, wallMat);
+    }
 
     // 7. Landmark Tall Pylons in outer perimeter for depth perception & outdoor vista framing
     const pylonMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.75, metalness: 0.25 });
