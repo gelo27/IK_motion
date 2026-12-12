@@ -829,7 +829,8 @@ export class GaitController {
           _poleHint,
           DEFAULT_ANTHROPOMETRY.thighLen,
           DEFAULT_ANTHROPOMETRY.shinLen,
-          danglingFoot.kneeTarget
+          danglingFoot.kneeTarget,
+          danglingFoot.targetPos
         );
 
         let voidX = danglingFoot.targetPos.x - supFoot.plantedPos.x;
@@ -1460,7 +1461,8 @@ export class GaitController {
         _poleHint,
         DEFAULT_ANTHROPOMETRY.thighLen,
         DEFAULT_ANTHROPOMETRY.shinLen,
-        foot.kneeTarget
+        foot.kneeTarget,
+        foot.targetPos
       );
 
       const invDt = 1 / Math.max(1e-4, dt);
@@ -1808,7 +1810,8 @@ export class GaitController {
       _poleHint,
       DEFAULT_ANTHROPOMETRY.thighLen,
       DEFAULT_ANTHROPOMETRY.shinLen,
-      foot.kneeTarget
+      foot.kneeTarget,
+      foot.targetPos
     );
 
     // 5. Finite-difference velocity matching (Zero-GC)
