@@ -54,37 +54,30 @@ export function ControlDock({
 
   return (
     <>
-      {/* Mobile / Compact Quick Action Cluster (bottom-right) */}
-      <div className="fixed bottom-3 right-3 md:hidden z-20 flex flex-col gap-1.5 items-end">
-        <button
-          type="button"
-          onClick={onJump}
-          className="hud-surface min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold text-emerald-300 active:scale-95 transition whitespace-nowrap"
-        >
+      {/* Touch actions fire on pointer-down, even while another finger owns the joystick. */}
+      <div className="mobile-actions fixed z-20 flex flex-col gap-2 items-end">
+        <button type="button" aria-label="Стрибок"
+          onPointerDown={e => { if (e.pointerType !== 'mouse') { e.preventDefault(); e.stopPropagation(); onJump(); } }}
+          onClick={e => { if (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse') onJump(); }}
+          className="mobile-action-button hud-surface w-16 h-16 rounded-full text-sm font-bold text-emerald-300 active:scale-95">
           Стрибок
         </button>
-        <div className="flex gap-1.5">
-          <button
-            type="button"
-            onClick={onThrowBall}
-            className="hud-surface min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold text-amber-300 active:scale-95 transition whitespace-nowrap"
-          >
-            М&apos;яч
-          </button>
-          <button
-            type="button"
-            onClick={onToggleRagdoll}
-            className={`hud-surface min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold active:scale-95 transition whitespace-nowrap ${
-              ragdollActive ? 'bg-rose-500/25 text-rose-200 border-rose-400/40' : 'text-rose-300'
-            }`}
-          >
+        <div className="flex gap-2">
+          <button type="button"
+            onPointerDown={e => { if (e.pointerType !== 'mouse') { e.preventDefault(); e.stopPropagation(); onThrowBall(); } }}
+            onClick={e => { if (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse') onThrowBall(); }}
+            className="mobile-action-button hud-surface min-w-14 min-h-12 px-2 rounded-xl text-xs font-semibold text-amber-300">М&apos;яч</button>
+          <button type="button"
+            onPointerDown={e => { if (e.pointerType !== 'mouse') { e.preventDefault(); e.stopPropagation(); onToggleRagdoll(); } }}
+            onClick={e => { if (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse') onToggleRagdoll(); }}
+            className={`mobile-action-button hud-surface min-w-14 min-h-12 px-2 rounded-xl text-xs font-semibold ${ragdollActive ? 'text-rose-200 bg-rose-500/25' : 'text-rose-300'}`}>
             {ragdollActive ? 'Встати' : 'Регдол'}
           </button>
         </div>
       </div>
 
       {/* Unified Collapsible Bottom Dock */}
-      <div className="fixed bottom-3 md:bottom-5 left-0 right-0 z-20 flex flex-col items-center pointer-events-none px-3">
+      <div className="fixed bottom-3 md:bottom-5 left-0 right-0 z-30 flex flex-col items-center pointer-events-none px-3">
         {/* Expandable Settings & Teleports Drawer */}
         {settingsOpen && !dockCollapsed && (
           <div className="pointer-events-auto mb-2 w-[min(360px,calc(100vw-24px))] md:w-[560px] hud-surface rounded-xl p-3 md:p-3.5 shadow-2xl thin-scroll max-h-[68vh] overflow-y-auto">
