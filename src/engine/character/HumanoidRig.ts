@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { GaitController } from './GaitController';
+import type { FootGaitState, GaitController } from './GaitController';
 import type { RagdollPhysics } from './RagdollPhysics';
 
 const _dir = new THREE.Vector3();
@@ -8,6 +8,9 @@ const _up = new THREE.Vector3(0, 1, 0);
 const _lookTarget = new THREE.Vector3();
 const _footEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _footPos = new THREE.Vector3();
+const _footPivot = new THREE.Vector3();
+const _footRotatedPivot = new THREE.Vector3();
+const _footBaseQuat = new THREE.Quaternion();
 const _handDir = new THREE.Vector3();
 const _palmY = new THREE.Vector3();
 const _palmZ = new THREE.Vector3();
@@ -432,14 +435,9 @@ export class HumanoidRig {
       a.fwd
     );
 
-    // Articulated feet oriented to yaw + raycast surface pitch & roll
-    this.lFootGroup.position.copy(lFoot);
-    _footEuler.set(-gait.left.pitch, ragdoll.facingYaw, gait.left.roll, 'YXZ');
-    this.lFootGroup.quaternion.setFromEuler(_footEuler);
-
-    this.rFootGroup.position.copy(rFoot);
-    _footEuler.set(-gait.right.pitch, ragdoll.facingYaw, gait.right.roll, 'YXZ');
-    this.rFootGroup.quaternion.setFromEuler(_footEuler);
+    // Keep the heel/toe contact fixed while the boot rolls around it.
+    this.orientFoot(this.lFootGroup, lFoot, gait.left, ragdoll.facingYaw, ragdoll.grounded && !ragdoll.ragdollMode && !gait.mantle.active);
+    this.orientFoot(this.rFootGroup, rFoot, gait.right, ragdoll.facingYaw, ragdoll.grounded && !ragdoll.ragdollMode && !gait.mantle.active);
 
     // Ground Contact Shadow Disc
     const heightAboveFloor = Math.max(0, pelvis.y - ragdoll.groundY - 0.85);
@@ -459,6 +457,21 @@ export class HumanoidRig {
       this.lHandMarker.position.copy(out.lHandTarget);
       this.rHandMarker.position.copy(out.rHandTarget);
     }
+  }
+
+  private orientFoot(group: THREE.Group, pos: THREE.Vector3, foot: FootGaitState, bodyYaw: number, grounded: boolean): void {
+    const yaw = foot.yawInitialized ? foot.yaw : bodyYaw;
+    group.position.copy(pos);
+    _footEuler.set(-foot.pitch, yaw, foot.roll, 'YXZ');
+    group.quaternion.setFromEuler(_footEuler);
+    if (!grounded || foot.isSwing || !foot.locked || Math.abs(foot.pivotPitch) < 1e-5) return;
+    // Boot sole spans local Z [-0.08, 0.15], bottom Y = -0.078.
+    _footPivot.set(0, -0.078, foot.pivotPitch > 0 ? -0.08 : 0.15);
+    _footEuler.set(-(foot.pitch - foot.pivotPitch), yaw, foot.roll, 'YXZ');
+    _footBaseQuat.setFromEuler(_footEuler);
+    _footRotatedPivot.copy(_footPivot).applyQuaternion(group.quaternion);
+    _footPivot.applyQuaternion(_footBaseQuat);
+    group.position.add(_footPivot).sub(_footRotatedPivot);
   }
 
   private orientHand(
