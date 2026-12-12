@@ -664,7 +664,7 @@ export class GaitController {
     const landingCurve = evaluateLandingCurve(landingTier, landingProgress);
     const activeLandBrace = landingTier >= 2 && landingProgress < 0.56 && !isStumbling && horizSpeed < 1.1;
     // Step in place when yaw has displaced the hips relative to planted feet.
-    const turnInPlace = grounded && !ragdollMode && horizSpeed < 0.35 &&
+    const turnInPlace = grounded && !ragdollMode && moveMag <= 0.08 && horizSpeed < 0.35 &&
       (Math.abs(turnRate) > 0.45 ||
        Math.max(Math.hypot(lHip.x - this.left.plantedPos.x, lHip.z - this.left.plantedPos.z),
                 Math.hypot(rHip.x - this.right.plantedPos.x, rHip.z - this.right.plantedPos.z)) > 0.16);
@@ -1658,12 +1658,7 @@ export class GaitController {
         .addScaledVector(_moveNorm, landDist)
         .addScaledVector(right, latFlare);
 
-      // Predict a stable touchdown rather than chasing the hip every substep.
-      if (foot.swingGoalValid) {
-        _sampleXZ.copy(foot.swingGoal);
-      } else {
-        _sampleXZ.addScaledVector(_moveNorm, horizSpeed * 0.10);
-      }
+      // Re-evaluate touchdown as the pelvis advances; a frozen goal can fall behind at running speed.
       _rayOrigin.set(_sampleXZ.x, Math.max(hipPos.y + 0.75, pelvisPos.y + 0.70), _sampleXZ.z);
       const landHit = world.raycast(_rayOrigin, _rayDown, 3.2, _footHit);
       let hasLandHit = landHit !== null;
@@ -1671,7 +1666,7 @@ export class GaitController {
       let landNormalY = hasLandHit ? _footHit.normal.y : 1;
 
       // On stair ascent, if primary land point is still on the old tread, check 0.14m further onto the next tread
-      if (!foot.swingGoalValid && terrain.isStairAscent && landY <= foot.swingStartPos.y - DEFAULT_ANTHROPOMETRY.footSoleOffset + 0.04) {
+      if (terrain.isStairAscent && landY <= foot.swingStartPos.y - DEFAULT_ANTHROPOMETRY.footSoleOffset + 0.04) {
         _altSampleXZ.copy(_sampleXZ).addScaledVector(_moveNorm, 0.14);
         _rayOrigin.set(_altSampleXZ.x, Math.max(hipPos.y + 0.80, pelvisPos.y + 0.75), _altSampleXZ.z);
         if (world.raycast(_rayOrigin, _rayDown, 3.2, _altFootHit)) {
@@ -1687,10 +1682,6 @@ export class GaitController {
         }
       }
 
-      if (hasLandHit && !foot.swingGoalValid) {
-        foot.swingGoal.set(_sampleXZ.x, landY, _sampleXZ.z);
-        foot.swingGoalValid = true;
-      }
       const deltaY = landY + DEFAULT_ANTHROPOMETRY.footSoleOffset - foot.swingStartPos.y;
       const isClimbingStep = deltaY > 0.055;
       const isDescendingStep = deltaY < -0.055;
@@ -1764,7 +1755,6 @@ export class GaitController {
       // STANCE PHASE
       if (foot.wasSwing) {
         foot.wasSwing = false;
-        if (foot.swingGoalValid) { foot.targetPos.x = foot.swingGoal.x; foot.targetPos.z = foot.swingGoal.z; }
         foot.swingGoalValid = false;
         _rayOrigin.set(foot.targetPos.x, Math.max(hipPos.y + 0.70, pelvisPos.y + 0.65), foot.targetPos.z);
         const hasPlantHit = world.raycast(_rayOrigin, _rayDown, 3.0, _footHit);
@@ -1790,14 +1780,9 @@ export class GaitController {
         const maxLockReach = Math.min(0.44, Math.max(0.28, strideHalf * 1.32));
         if (dx * dx + dz * dz > maxLockReach * maxLockReach) {
           const dist = Math.hypot(dx, dz);
-          // Preserve the world-space contact until the leg really needs recovery.
-          // Extreme overreach retains the existing safety release, rather than dragging on every stride.
-          const recoveryReach = maxLockReach + 0.12;
-          if (dist > recoveryReach) {
-            const recoveryScale = recoveryReach / dist;
-            foot.plantedPos.x = hipPos.x + dx * recoveryScale;
-            foot.plantedPos.z = hipPos.z + dz * recoveryScale;
-          }
+          const scale = maxLockReach / dist;
+          foot.plantedPos.x = hipPos.x + dx * scale;
+          foot.plantedPos.z = hipPos.z + dz * scale;
         }
         _rayOrigin.set(foot.plantedPos.x, hipPos.y + 0.70, foot.plantedPos.z);
         if (world.raycast(_rayOrigin, _rayDown, 3.0, _footHit)) {
@@ -1857,10 +1842,10 @@ export class GaitController {
     _relToPelvis.copy(foot.targetPos).sub(pelvisPos);
     const lat = _relToPelvis.dot(right);
     const minMedial = 0.065;
-    if (lat * foot.side < minMedial && (!grounded || isSwing || !params.ikFootLock || !foot.locked)) {
+    if (lat * foot.side < minMedial) {
       const push = minMedial * foot.side - lat;
       foot.targetPos.addScaledVector(right, push);
-      if (!isSwing && (!params.ikFootLock || !foot.locked)) {
+      if (!isSwing) {
         foot.plantedPos.addScaledVector(right, push * 0.5);
       }
     }
