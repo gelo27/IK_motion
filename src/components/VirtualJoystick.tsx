@@ -1,87 +1,80 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 
 interface VirtualJoystickProps {
   onChange: (x: number, y: number, sprintFromRim: boolean) => void;
 }
 
 export function VirtualJoystick({ onChange }: VirtualJoystickProps) {
-  const zoneRef = useRef<HTMLDivElement>(null);
-  const pointerIdRef = useRef<number | null>(null);
-  const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
-  const [active, setActive] = useState(false);
+  const owner = useRef<number | null>(null);
+  const origin = useRef({x: 0, y: 0});
+  const radius = useRef(44);
+  const base = useRef<HTMLDivElement>(null);
+  const knob = useRef<HTMLDivElement>(null);
+  const sprint = useRef(false);
+  const callback = useRef(onChange);
+  callback.current = onChange;
 
-  const updateFromClient = (clientX: number, clientY: number) => {
-    const el = zoneRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const cx = rect.left + rect.width * 0.5;
-    const cy = rect.top + rect.height * 0.5;
-    const maxR = rect.width * 0.36;
-
-    let dx = clientX - cx;
-    let dy = clientY - cy;
-    const dist = Math.hypot(dx, dy);
-    if (dist > maxR && dist > 1e-4) {
-      dx = (dx / dist) * maxR;
-      dy = (dy / dist) * maxR;
-    }
-
-    const normX = dx / maxR;
-    const normY = dy / maxR;
-    const mag = Math.hypot(normX, normY);
-    const deadzone = 0.12;
-    const sprintFromRim = mag > 0.9;
-
-    setKnobOffset({ x: dx, y: dy });
-    if (mag < deadzone) {
-      onChange(0, 0, false);
-    } else {
-      onChange(normX, normY, sprintFromRim);
-    }
+  const reset = () => {
+    owner.current = null;
+    sprint.current = false;
+    if (knob.current) knob.current.style.transform = 'translate3d(0,0,0)';
+    if (base.current) base.current.style.opacity = '0.65';
+    callback.current(0, 0, false);
   };
 
-  const resetStick = () => {
-    pointerIdRef.current = null;
-    setActive(false);
-    setKnobOffset({ x: 0, y: 0 });
-    onChange(0, 0, false);
+  useEffect(() => {
+    const visibility = () => { if (document.hidden) reset(); };
+    window.addEventListener('blur', reset);
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      window.removeEventListener('blur', reset);
+      document.removeEventListener('visibilitychange', visibility);
+      reset();
+    };
+  }, []);
+
+  const update = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const dx = e.clientX - origin.current.x;
+    const dy = e.clientY - origin.current.y;
+    const distance = Math.hypot(dx, dy);
+    const r = radius.current;
+    const magnitude = Math.min(1, distance / r);
+    const factor = distance > 0 ? Math.min(distance, r) / distance : 0;
+    if (knob.current) knob.current.style.transform = `translate3d(${dx * factor}px,${dy * factor}px,0)`;
+    // Hysteresis avoids walk/run toggling at the outer rim.
+    sprint.current = sprint.current ? magnitude > 0.80 : magnitude > 0.95;
+    const strength = Math.max(0, (magnitude - 0.10) / 0.90);
+    callback.current(distance > 0 ? dx / distance * strength : 0,
+      distance > 0 ? dy / distance * strength : 0, sprint.current);
   };
 
   return (
-    <div
-      ref={zoneRef}
-      role="application"
-      aria-label="Віртуальний джойстик руху"
-      onPointerDown={(e) => {
+    <div role="application" aria-label="Віртуальний джойстик руху"
+      className="mobile-stick-zone"
+      onPointerDown={e => {
+        if (owner.current !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
+        e.preventDefault();
         e.stopPropagation();
-        pointerIdRef.current = e.pointerId;
-        setActive(true);
+        owner.current = e.pointerId;
         e.currentTarget.setPointerCapture(e.pointerId);
-        updateFromClient(e.clientX, e.clientY);
+        const rect = e.currentTarget.getBoundingClientRect();
+        const floating = e.pointerType !== 'mouse';
+        origin.current = floating ? {x: e.clientX, y: e.clientY} : {x: rect.left + rect.width/2, y: rect.top + rect.height/2};
+        radius.current = Math.min(52, Math.max(36, rect.height * 0.31));
+        if (base.current) {
+          base.current.style.left = `${origin.current.x - rect.left}px`;
+          base.current.style.top = `${origin.current.y - rect.top}px`;
+          base.current.style.opacity = '1';
+        }
+        update(e);
       }}
-      onPointerMove={(e) => {
-        if (pointerIdRef.current !== e.pointerId) return;
-        updateFromClient(e.clientX, e.clientY);
-      }}
-      onPointerUp={(e) => {
-        if (pointerIdRef.current !== e.pointerId) return;
-        resetStick();
-      }}
-      onPointerCancel={(e) => {
-        if (pointerIdRef.current !== e.pointerId) return;
-        resetStick();
-      }}
-      className="fixed bottom-3 left-3 md:bottom-5 md:left-5 z-20 w-22 h-22 md:w-28 md:h-28 rounded-full hud-surface flex items-center justify-center touch-none cursor-pointer shadow-xl"
-    >
-      <div className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-slate-600/60 pointer-events-none flex items-center justify-center">
-        <div
-          style={{ transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)` }}
-          className={`w-8 h-8 md:w-10 md:h-10 rounded-full border transition-colors ${
-            active
-              ? 'bg-sky-400 border-sky-200'
-              : 'bg-sky-400/80 border-sky-200/70'
-          }`}
-        />
+      onPointerMove={e => { if (owner.current === e.pointerId) { e.preventDefault(); update(e); } }}
+      onPointerUp={e => { if (owner.current === e.pointerId) reset(); }}
+      onPointerCancel={e => { if (owner.current === e.pointerId) reset(); }}
+      onLostPointerCapture={e => { if (owner.current === e.pointerId) reset(); }}>
+      <div ref={base} className="mobile-stick-base">
+        <div ref={knob} className="mobile-stick-knob"/>
       </div>
     </div>
   );
