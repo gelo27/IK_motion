@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { applySpringForce, dampValue } from '../math/spring';
+import { KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
 import type { CollisionWorld } from '../world/CollisionWorld';
 import { DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
 import type { GaitFrameOutput } from './GaitController';
@@ -360,6 +361,17 @@ export class RagdollPhysics {
         this.constrainSpineCone(this.pelvis, this.chest, this.head);
       }
 
+      // Positional flexion constraints complement the directional hinge guards.
+      this.constrainFlexion(anchors.lHip, this.lKnee, this.lFoot, KNEE_LIMITS.max);
+      this.constrainFlexion(anchors.rHip, this.rKnee, this.rFoot, KNEE_LIMITS.max);
+      this.constrainFlexion(anchors.lShoulder, this.lElbow, this.lHand, ELBOW_LIMITS.max);
+      this.constrainFlexion(anchors.rShoulder, this.rElbow, this.rHand, ELBOW_LIMITS.max);
+      // Broad shoulder cone prevents extreme backwards elevation, without restricting overhead reach.
+      if (!this.ragdollMode) {
+        this.constrainShoulder(anchors.lShoulder, this.lElbow, anchors.fwd);
+        this.constrainShoulder(anchors.rShoulder, this.rElbow, anchors.fwd);
+      }
+
       // Self-collisions
       this.pushOutOfSegment(this.lElbow, this.pelvis.pos, this.chest.pos, 0.175);
       this.pushOutOfSegment(this.lHand, this.pelvis.pos, this.chest.pos, 0.175);
@@ -464,6 +476,41 @@ export class RagdollPhysics {
     if (fwdDot > 0.03) {
       elbow.pos.addScaledVector(bodyFwd, (0.03 - fwdDot) * 0.55);
     }
+  }
+
+  private constrainFlexion(root: THREE.Vector3, mid: PhysicsNode, end: PhysicsNode, maxFlexion: number): void {
+    _v1.subVectors(mid.pos, root);
+    _v2.subVectors(end.pos, mid.pos);
+    const a = _v1.length(), b = _v2.length();
+    if (a < 1e-6 || b < 1e-6) return;
+    _v1.divideScalar(a);
+    _v2.divideScalar(b);
+    const minDot = Math.cos(maxFlexion);
+    const dot = THREE.MathUtils.clamp(_v1.dot(_v2), -1, 1);
+    if (dot >= minDot) return;
+    _v2.addScaledVector(_v1, -dot);
+    if (_v2.lengthSq() < 1e-8) {
+      _v2.set(Math.abs(_v1.x) < 0.9 ? 1 : 0, Math.abs(_v1.x) < 0.9 ? 0 : 1, 0);
+      _v2.addScaledVector(_v1, -_v2.dot(_v1));
+    }
+    _v2.normalize().multiplyScalar(b * Math.sin(maxFlexion)).addScaledVector(_v1, b * minDot).add(mid.pos);
+    end.pos.lerp(_v2, 0.45);
+  }
+
+  private constrainShoulder(root: THREE.Vector3, elbow: PhysicsNode, forward: THREE.Vector3): void {
+    _v1.subVectors(elbow.pos, root);
+    const length = _v1.length();
+    if (length < 1e-6) return;
+    _v1.divideScalar(length);
+    const back = _v1.dot(forward);
+    // Limit posterior swing to approximately 65 degrees from the frontal plane.
+    const min = -0.9063;
+    if (back >= min) return;
+    _v1.addScaledVector(forward, -back);
+    if (_v1.lengthSq() < 1e-8) _v1.set(0, -1, 0);
+    _v1.normalize().multiplyScalar(Math.sqrt(1 - min * min)).addScaledVector(forward, min);
+    _v1.multiplyScalar(length).add(root);
+    elbow.pos.lerp(_v1, 0.35);
   }
 
   private constrainSpineCone(pelvis: PhysicsNode, chest: PhysicsNode, head: PhysicsNode): void {
