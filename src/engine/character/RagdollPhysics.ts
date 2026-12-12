@@ -232,6 +232,8 @@ export class RagdollPhysics {
   private readonly recoveryHit = { dist: 0, point: new THREE.Vector3(), normal: new THREE.Vector3(), collider: null as never };
   private recoveryFloor = 0;
   public recoveryPhase = 0;
+  private recoveryElapsed = 0;
+  private recoveryGravity = 18;
   private recoveryFacing = 0;
   private recoveryProne = false;
 
@@ -261,6 +263,7 @@ export class RagdollPhysics {
       ? Math.atan2(this.reactionAxis.x, this.reactionAxis.z) + (this.recoveryProne ? 0 : Math.PI)
       : this.facingYaw;
     this.recoveryPhase = 0.001;
+    this.recoveryElapsed = 0;
     this.autoRecoverEligible = true;
     return true;
   }
@@ -317,29 +320,38 @@ export class RagdollPhysics {
     this.reactionTarget.copy(this.recoveryOrigin).addScaledVector(_upAxis, 0.35);
     const ceiling = world.raycast(this.reactionTarget, _upAxis, p.standingPelvisHeight + p.spineLen + p.neckLen, this.recoveryHit);
     if (ceiling && ceiling.normal.y < -0.4) { this.recoveryPhase = 0; return; }
+    this.recoveryElapsed += dt;
     this.recoveryPhase = Math.min(1.8, this.recoveryPhase + dt * Math.max(0.45, this.muscleTone));
     const t = this.recoveryPhase;
     const rise = THREE.MathUtils.smoothstep(t, 0.50, 1.65);
     const gather = THREE.MathUtils.smoothstep(t, 0, 0.55);
     const height = THREE.MathUtils.lerp(0.32, p.standingPelvisHeight, rise);
+    // Recovery motors need gravity compensation just like the active gait motors.
+    for (const node of this.allNodes) node.vel.y += this.recoveryGravity * dt;
     this.reactionVelocity.set(0,0,0);
     const drive = (node: PhysicsNode, x: number, y: number, z: number, gain: number) => {
       this.reactionTarget.copy(this.recoveryOrigin).addScaledVector(right,x).addScaledVector(forward,z);
       this.reactionTarget.y += y;
       applySpringForce(node.pos,node.vel,this.reactionTarget,this.reactionVelocity,gain,18,dt);
     };
-    drive(this.pelvis,0,height,0,110);
+    drive(this.pelvis,0,height,0,240);
     drive(this.chest,0,height + p.spineLen * (0.45 + 0.55 * rise), (this.recoveryProne ? 1 : -1) * 0.18 * (1-rise),100);
     drive(this.head,0,height + (p.spineLen+p.neckLen)*(0.55+0.45*rise),0.18*(1-rise),80);
     for (let side=-1;side<=1;side+=2) {
       const foot=side<0?this.lFoot:this.rFoot;
       const knee=side<0?this.lKnee:this.rKnee;
       const hand=side<0?this.lHand:this.rHand;
-      drive(foot,side*p.hipHalfWidth,p.footSoleOffset,-0.12*(1-rise),85*gather);
-      drive(knee,side*p.hipHalfWidth,THREE.MathUtils.lerp(0.20,p.footSoleOffset+p.shinLen,rise),0.23*(1-rise),70*gather);
+      drive(foot,side*p.hipHalfWidth,p.footSoleOffset,-0.12*(1-rise),200*gather);
+      drive(knee,side*p.hipHalfWidth,THREE.MathUtils.lerp(0.20,p.footSoleOffset+p.shinLen,rise),0.23*(1-rise)+0.025,180*gather);
       drive(hand,side*p.shoulderHalfWidth*1.25,THREE.MathUtils.lerp(hand.r,height+p.spineLen-p.upperArmLen-p.forearmLen,rise),0.30*(1-rise),80*gather);
     }
-    if (t >= 1.8 && this.pelvis.pos.y > this.recoveryFloor + p.standingPelvisHeight * 0.75) {
+    if (t >= 1.8 && (this.pelvis.pos.y > this.recoveryFloor + p.standingPelvisHeight * 0.85 || this.recoveryElapsed >= 4.5)) {
+      // Last-resort handoff on a verified flat floor: reset the trapped pose,
+      // rather than keeping the player locked in recovery forever.
+      if (this.recoveryElapsed >= 4.5) {
+        this.resetAt(this.recoveryOrigin.x, this.recoveryFloor, this.recoveryOrigin.z, this.recoveryFacing);
+        return;
+      }
       this.facingYaw = this.recoveryFacing;
       this.ragdollMode = false;
       this.getUpBlend = 0.65;
@@ -652,6 +664,7 @@ export class RagdollPhysics {
     lSwinging = false,
     rSwinging = false
   ): void {
+    this.recoveryGravity = gravity;
     this.applyFallResponse(dt, world);
     // Apply gravity and subtle aerodynamic damping, then integrate positions
     const airDamp = Math.max(0, 1 - 0.35 * dt);
@@ -802,9 +815,9 @@ export class RagdollPhysics {
     const bendLength = _bend.length();
     if (bendLength < 1e-5) return;
     const alignment = _bend.dot(_v2) / bendLength;
-    if (this.ragdollMode && alignment > -0.20) return;
+    if (this.ragdollMode && this.recoveryPhase === 0 && alignment > -0.20) return;
     _v2.multiplyScalar(bendLength).add(_proj);
-    knee.pos.lerp(_v2, this.ragdollMode ? 0.32 : 0.30);
+    knee.pos.lerp(_v2, this.recoveryPhase > 0 ? 0.65 : this.ragdollMode ? 0.32 : 0.30);
   }
 
   private constrainElbowHinge(
