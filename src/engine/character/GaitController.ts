@@ -1251,7 +1251,7 @@ export class GaitController {
             this.anthropometry.forearmLen,
             _landingElbowGoal,
             _clampedHand,
-            0.96, ELBOW_LIMITS
+            0.999, ELBOW_LIMITS
           );
           outElbow.lerp(_landingElbowGoal, braceWeight);
           outHand.lerp(_clampedHand, braceWeight);
@@ -1496,44 +1496,35 @@ export class GaitController {
       targetZ = THREE.MathUtils.lerp(lipPosZ, m.topStandPos.z, u);
     }
 
-    const pullY =
-      t < 0.12
-        ? m.startPelvis.y - Math.sin((t / 0.12) * Math.PI) * 0.035
-        : t < 0.56
-          ? THREE.MathUtils.lerp(
-              m.startPelvis.y,
-              m.topY + 0.58,
-              THREE.MathUtils.smoothstep((t - 0.12) / 0.44, 0, 1)
-            )
-          : THREE.MathUtils.lerp(
-              m.topY + 0.58,
-              m.topY + 0.87,
-              THREE.MathUtils.smoothstep((t - 0.56) / 0.34, 0, 1)
-            );
+    // Establish the palms before lifting; keep shoulders within arm reach until release.
+    const p=this.anthropometry;
+    const armReach=p.upperArmLen+p.forearmLen;
+    const supportHeight=m.topY+Math.max(0.06,armReach*0.78-p.spineLen*Math.cos(0.95));
+    const pullY=t<0.22
+      ? THREE.MathUtils.lerp(m.startPelvis.y,m.startPelvis.y-0.035,THREE.MathUtils.smoothstep(t,0,0.22))
+      : t<0.65
+        ? THREE.MathUtils.lerp(m.startPelvis.y-0.035,supportHeight,THREE.MathUtils.smoothstep(t,0.22,0.60))
+        : THREE.MathUtils.lerp(supportHeight,m.topStandPos.y,THREE.MathUtils.smoothstep(t,0.65,0.96));
 
     m.targetPelvisPos.set(targetX, pullY, targetZ);
 
-    this.smoothFloorY = m.targetPelvisPos.y - 0.86;
+    this.smoothFloorY = m.targetPelvisPos.y - this.anthropometry.standingPelvisHeight;
     this.pelvisTwist = dampValue(this.pelvisTwist, 0, 14, dt);
     this.shoulderTwist = dampValue(this.shoulderTwist, 0, 14, dt);
     this.pelvicList = dampValue(this.pelvicList, 0, 14, dt);
     this.weightShift = dampValue(this.weightShift, 0, 14, dt);
 
     // 2. Torso leans athletically over the hands during pull-up, then straightens upright on top
-    const chestFwdLean =
-      t < 0.62
-        ? Math.sin(Math.min(1, t / 0.62) * Math.PI) * 0.16 + 0.06
-        : THREE.MathUtils.lerp(0.06, 0.02, (t - 0.62) / 0.38);
-    this.output.chestOffset
-      .set(0, this.anthropometry.spineLen, 0)
-      .addScaledVector(_mantleFwd, chestFwdLean);
+    const leanAngle=THREE.MathUtils.lerp(0.95,0.04,THREE.MathUtils.smoothstep(t,0.65,0.96));
+    this.output.chestOffset.set(0,p.spineLen*Math.cos(leanAngle),0)
+      .addScaledVector(_mantleFwd,p.spineLen*Math.sin(leanAngle));
     this.output.headOffset
       .set(0, this.anthropometry.neckLen, 0)
       .addScaledVector(_mantleFwd, 0.03);
 
     // 3. Hands IK: reach cleanly onto ledge lip -> press body upward with elbows pointing smoothly back-out (zero flip!) -> release softly
-    const handReachT = THREE.MathUtils.smoothstep(Math.min(1, t / 0.18), 0, 1);
-    const handReleaseT = t > 0.68 ? THREE.MathUtils.smoothstep((t - 0.68) / 0.24, 0, 1) : 0;
+    const handReachT = THREE.MathUtils.smoothstep(t,0,0.22);
+    const handReleaseT = THREE.MathUtils.smoothstep(t,0.65,0.88);
 
     const placeClimbHand = (
       shoulder: THREE.Vector3,
@@ -1546,13 +1537,13 @@ export class GaitController {
       const releaseHandY = shoulder.y - 0.44;
       const releaseHandZ = shoulder.z + right.z * side * 0.07 + fwd.z * 0.08;
 
-      if (t < 0.18) {
+      if (t < 0.22) {
         _wallHandGoal.set(
           THREE.MathUtils.lerp(shoulder.x + right.x * side * 0.08, handSpot.x, handReachT),
           THREE.MathUtils.lerp(shoulder.y - 0.34, handSpot.y + 0.05 * Math.sin(handReachT * Math.PI), handReachT),
           THREE.MathUtils.lerp(shoulder.z + right.z * side * 0.08, handSpot.z, handReachT)
         );
-      } else if (t <= 0.68) {
+      } else if (t <= 0.65) {
         _wallHandGoal.copy(handSpot);
       } else {
         _wallHandGoal.set(
@@ -1587,13 +1578,15 @@ export class GaitController {
 
     this.output.lHandPalmNormal.set(0, 1, 0);
     this.output.rHandPalmNormal.set(0, 1, 0);
-    this.output.lHandContactActive = t >= 0.14 && t <= 0.70;
-    this.output.rHandContactActive = t >= 0.14 && t <= 0.70;
+    this.output.lHandContactActive = t >= 0.22 && t <= 0.65 && this.output.lHandTarget.distanceToSquared(m.lHandSpot)<0.0025;
+    this.output.rHandContactActive = t >= 0.22 && t <= 0.65 && this.output.rHandTarget.distanceToSquared(m.rHandSpot)<0.0025;
+    if(this.output.lHandContactActive) this.output.lHandTarget.copy(m.lHandSpot);
+    if(this.output.rHandContactActive) this.output.rHandTarget.copy(m.rHandSpot);
 
     // 4. Feet IK: lift vertically BEFORE advancing over the ledge edge so shins/feet NEVER clip or splay sideways!
     const updateMantleFoot = (foot: FootGaitState, hip: THREE.Vector3, isLead: boolean) => {
-      const startT = isLead ? 0.14 : 0.34;
-      const endT = isLead ? 0.54 : 0.80;
+      const startT = isLead ? 0.25 : 0.43;
+      const endT = isLead ? 0.64 : 0.85;
       const topFootY = m.topY + this.anthropometry.footSoleOffset;
       const landDistPastLip = isLead ? 0.28 : 0.44;
       const topTargetX = m.ledgeLip.x + _mantleFwd.x * landDistPastLip + _mantleRight.x * foot.side * 0.135;
