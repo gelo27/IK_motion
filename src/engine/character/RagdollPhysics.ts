@@ -628,7 +628,7 @@ export class RagdollPhysics {
     leftPlanted = false,
     rightPlanted = false
   ): void {
-    this.mantleLegContacts = gaitOut.mantleActive;
+    this.mantleLegContacts = gaitOut.mantleActive && !!gaitOut.mantleLegTransfer;
     const traversal=gaitOut.mantleActive||gaitOut.locomotionState==='squeeze';
     this.traversalHandActive[0]=traversal&&gaitOut.lHandContactActive;
     this.traversalHandActive[1]=traversal&&gaitOut.rHandContactActive;
