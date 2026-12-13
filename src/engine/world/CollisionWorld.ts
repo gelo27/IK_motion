@@ -96,7 +96,37 @@ function rayIntersectsAABB(
   return tmin <= tmax;
 }
 
+/** Conservative capsule/OBB test: segment against a radius-expanded local box.
+ * Rounded box corners may produce false positives, never intentionally miss a face.
+ */
+const _sweepA = new THREE.Vector3();
+const _sweepB = new THREE.Vector3();
+const _sweepDir = new THREE.Vector3();
 export class CollisionWorld {
+  public capsuleBlocked(a: THREE.Vector3, b: THREE.Vector3, radius: number, supportY: number, ignoreId = -1): boolean {
+    for(const obb of this.colliders){
+      if(obb.id===ignoreId || obb.aabbMax.y<=supportY+0.012) continue;
+      if(Math.max(a.x,b.x)+radius<obb.aabbMin.x || Math.min(a.x,b.x)-radius>obb.aabbMax.x ||
+         Math.max(a.y,b.y)+radius<obb.aabbMin.y || Math.min(a.y,b.y)-radius>obb.aabbMax.y ||
+         Math.max(a.z,b.z)+radius<obb.aabbMin.z || Math.min(a.z,b.z)-radius>obb.aabbMax.z) continue;
+      _sweepA.copy(a).sub(obb.pos).applyQuaternion(obb.invQuat);
+      _sweepB.copy(b).sub(obb.pos).applyQuaternion(obb.invQuat);
+      _sweepDir.subVectors(_sweepB,_sweepA);
+      let lo=0,hi=1,miss=false;
+      for(let axis=0;axis<3;axis++){
+        const x=_sweepA.getComponent(axis),d=_sweepDir.getComponent(axis),h=obb.half.getComponent(axis)+radius;
+        if(Math.abs(d)<1e-8){if(Math.abs(x)>h){miss=true;break;}}
+        else {
+          const t1=(-h-x)/d,t2=(h-x)/d;
+          lo=Math.max(lo,Math.min(t1,t2)); hi=Math.min(hi,Math.max(t1,t2));
+          if(lo>hi){miss=true;break;}
+        }
+      }
+      if(!miss)return true;
+    }
+    return false;
+  }
+
   public colliders: OBBCollider[] = [];
   private nextId = 1;
 
