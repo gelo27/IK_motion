@@ -538,7 +538,7 @@ export class GaitController {
     const m = this.mantle;
     m.active = true;
     m.progress = 0;
-    m.duration = THREE.MathUtils.clamp(0.88 + probe.heightDelta * 0.25, 1.05, 1.35);
+    m.duration = THREE.MathUtils.clamp(1.05 + probe.heightDelta * 0.30, 1.25, 1.55);
     m.startPelvis.copy(pelvisPos);
     m.ledgeLip.copy(probe.ledgeLip);
     m.wallNormal.copy(probe.wallNormal);
@@ -579,6 +579,8 @@ export class GaitController {
     m.targetPelvisPos.copy(pelvisPos);
     this.prevTargetPelvisY = pelvisPos.y;
 
+    this.left.swingStartPos.copy(lFootPos);
+    this.right.swingStartPos.copy(rFootPos);
     this.left.wasSwing = false;
     this.right.wasSwing = false;
     this.left.isSwing = false;
@@ -1471,40 +1473,26 @@ export class GaitController {
     _mantleFwd.set(-m.wallNormal.x, 0, -m.wallNormal.z).normalize();
     _mantleRight.set(_mantleFwd.z, 0, -_mantleFwd.x).normalize();
 
-    // 1. Pelvis trajectory:
-    //    t 0.00..0.16: close right up to -0.24m before lip while crouching slightly (-0.03m)
-    //    t 0.16..0.52: arms press torso up to topY + 0.56 while edging hips over lip (-0.24m -> +0.08m)
-    //    t 0.52..0.92: drive hips forward (+0.08m -> +0.44m) and stand athletically onto topY + 0.87
-    const closePosX = m.ledgeLip.x - _mantleFwd.x * 0.24;
-    const closePosZ = m.ledgeLip.z - _mantleFwd.z * 0.24;
-    const lipPosX = m.ledgeLip.x + _mantleFwd.x * 0.08;
-    const lipPosZ = m.ledgeLip.z + _mantleFwd.z * 0.08;
-
-    let targetX: number;
-    let targetZ: number;
-    if (t < 0.20) {
-      const u = THREE.MathUtils.smoothstep(t / 0.20, 0, 1);
-      targetX = THREE.MathUtils.lerp(m.startPelvis.x, closePosX, u);
-      targetZ = THREE.MathUtils.lerp(m.startPelvis.z, closePosZ, u);
-    } else if (t < 0.54) {
-      const u = THREE.MathUtils.smoothstep((t - 0.20) / 0.34, 0, 1);
-      targetX = THREE.MathUtils.lerp(closePosX, lipPosX, u);
-      targetZ = THREE.MathUtils.lerp(closePosZ, lipPosZ, u);
-    } else {
-      const u = THREE.MathUtils.smoothstep((t - 0.54) / 0.36, 0, 1);
-      targetX = THREE.MathUtils.lerp(lipPosX, m.topStandPos.x, u);
-      targetZ = THREE.MathUtils.lerp(lipPosZ, m.topStandPos.z, u);
-    }
-
-    // Establish the palms before lifting; keep shoulders within arm reach until release.
+    // Raise hips before bringing the lead knee over the lip; advance only
+    // once the lead foot is approaching support. Scale by actual proportions.
     const p=this.anthropometry;
+    const h=p.footSoleOffset/0.08;
+    const legReach=p.thighLen+p.shinLen;
     const armReach=p.upperArmLen+p.forearmLen;
-    const supportHeight=m.topY+Math.max(0.06,armReach*0.78-p.spineLen*Math.cos(0.95));
-    const pullY=t<0.22
-      ? THREE.MathUtils.lerp(m.startPelvis.y,m.startPelvis.y-0.035,THREE.MathUtils.smoothstep(t,0,0.22))
-      : t<0.65
-        ? THREE.MathUtils.lerp(m.startPelvis.y-0.035,supportHeight,THREE.MathUtils.smoothstep(t,0.22,0.60))
-        : THREE.MathUtils.lerp(supportHeight,m.topStandPos.y,THREE.MathUtils.smoothstep(t,0.65,0.96));
+    const leanAngle=THREE.MathUtils.lerp(1.27,0.04,THREE.MathUtils.smoothstep(t,0.62,0.96));
+    const supportHeight=m.topY+Math.min(legReach*0.53,Math.max(p.footSoleOffset+legReach*0.27,armReach*0.90-p.spineLen*Math.cos(1.27)+p.footSoleOffset*0.75));
+    const closeDist=-0.26*h;
+    const cross=THREE.MathUtils.smoothstep(t,0.42,0.76);
+    const approach=THREE.MathUtils.smoothstep(t,0,0.19);
+    const goalX=THREE.MathUtils.lerp(m.ledgeLip.x+_mantleFwd.x*closeDist,m.topStandPos.x,cross);
+    const goalZ=THREE.MathUtils.lerp(m.ledgeLip.z+_mantleFwd.z*closeDist,m.topStandPos.z,cross);
+    const targetX=THREE.MathUtils.lerp(m.startPelvis.x,goalX,approach);
+    const targetZ=THREE.MathUtils.lerp(m.startPelvis.z,goalZ,approach);
+    const pullY=t<0.20
+      ? m.startPelvis.y-0.025*h*Math.sin(Math.PI*t/0.20)
+      : t<0.60
+        ? THREE.MathUtils.lerp(m.startPelvis.y,supportHeight,THREE.MathUtils.smoothstep(t,0.20,0.43))
+        : THREE.MathUtils.lerp(supportHeight,m.topStandPos.y,THREE.MathUtils.smoothstep(t,0.60,0.96));
 
     m.targetPelvisPos.set(targetX, pullY, targetZ);
 
@@ -1515,7 +1503,6 @@ export class GaitController {
     this.weightShift = dampValue(this.weightShift, 0, 14, dt);
 
     // 2. Torso leans athletically over the hands during pull-up, then straightens upright on top
-    const leanAngle=THREE.MathUtils.lerp(0.95,0.04,THREE.MathUtils.smoothstep(t,0.65,0.96));
     this.output.chestOffset.set(0,p.spineLen*Math.cos(leanAngle),0)
       .addScaledVector(_mantleFwd,p.spineLen*Math.sin(leanAngle));
     this.output.headOffset
@@ -1583,77 +1570,64 @@ export class GaitController {
     if(this.output.lHandContactActive) this.output.lHandTarget.copy(m.lHandSpot);
     if(this.output.rHandContactActive) this.output.rHandTarget.copy(m.rHandSpot);
 
-    // 4. Feet IK: lift vertically BEFORE advancing over the ledge edge so shins/feet NEVER clip or splay sideways!
+    // Separate lead/trailing leg paths. Never ask the foot to move into the
+    // torso when the physical pelvis is still catching up with its target.
     const updateMantleFoot = (foot: FootGaitState, hip: THREE.Vector3, isLead: boolean) => {
-      const startT = isLead ? 0.25 : 0.43;
-      const endT = isLead ? 0.64 : 0.85;
-      const topFootY = m.topY + this.anthropometry.footSoleOffset;
-      const landDistPastLip = isLead ? 0.28 : 0.44;
-      const topTargetX = m.ledgeLip.x + _mantleFwd.x * landDistPastLip + _mantleRight.x * foot.side * 0.135;
-      const topTargetZ = m.ledgeLip.z + _mantleFwd.z * landDistPastLip + _mantleRight.z * foot.side * 0.135;
-
-      // Safe pre-lip hover point (still 0.16m in front of vertical face while rising high above topY)
-      const clearX = m.ledgeLip.x - _mantleFwd.x * 0.16 + _mantleRight.x * foot.side * 0.135;
-      const clearZ = m.ledgeLip.z - _mantleFwd.z * 0.16 + _mantleRight.z * foot.side * 0.135;
-
-      if (t < startT) {
-        foot.targetPos.copy(foot.plantedPos);
-        foot.pitch = dampValue(foot.pitch, -0.10, 12, dt);
-      } else if (t < endT) {
-        const u = THREE.MathUtils.clamp((t - startT) / (endT - startT), 0, 1);
-        const apexY = topFootY + 0.16;
-
-        if (u < 0.46) {
-          // Phase A: pull knee & foot straight UP to apexY BEFORE crossing the edge
-          const riseU = THREE.MathUtils.smoothstep(u / 0.46, 0, 1);
-          foot.targetPos.set(
-            THREE.MathUtils.lerp(foot.plantedPos.x, clearX, riseU),
-            THREE.MathUtils.lerp(foot.plantedPos.y, apexY, riseU),
-            THREE.MathUtils.lerp(foot.plantedPos.z, clearZ, riseU)
-          );
-          foot.pitch = dampValue(foot.pitch, -0.18, 14, dt);
-        } else {
-          // Phase B: clear over the lip and plant squarely on top of the platform
-          const stepU = THREE.MathUtils.smoothstep((u - 0.46) / 0.54, 0, 1);
-          foot.targetPos.set(
-            THREE.MathUtils.lerp(clearX, topTargetX, stepU),
-            THREE.MathUtils.lerp(apexY, topFootY, stepU * stepU),
-            THREE.MathUtils.lerp(clearZ, topTargetZ, stepU)
-          );
-          foot.pitch = dampValue(foot.pitch, 0.08 * (1 - stepU), 14, dt);
-        }
-
-        if (u > 0.90) {
-          foot.plantedPos.set(topTargetX, topFootY, topTargetZ);
-        }
+      const startT=isLead?0.28:0.58;
+      const endT=isLead?0.64:0.94;
+      const u=THREE.MathUtils.clamp((t-startT)/(endT-startT),0,1);
+      const topFootY=m.topY+p.footSoleOffset;
+      const lateral=foot.side*p.hipHalfWidth;
+      const landDist=(isLead?0.38:0.46)*h;
+      const topTargetX=m.ledgeLip.x+_mantleFwd.x*landDist+_mantleRight.x*lateral;
+      const topTargetZ=m.ledgeLip.z+_mantleFwd.z*landDist+_mantleRight.z*lateral;
+      const clearX=m.ledgeLip.x-_mantleFwd.x*0.14*h+_mantleRight.x*lateral;
+      const clearZ=m.ledgeLip.z-_mantleFwd.z*0.14*h+_mantleRight.z*lateral;
+      const apexY=topFootY+0.065*h;
+      foot.isSwing=t>=startT&&t<endT;
+      foot.locked=!foot.isSwing;
+      foot.wasSwing=foot.isSwing;
+      if(t<startT) foot.targetPos.copy(foot.swingStartPos);
+      else if(u<0.48){
+        const q=THREE.MathUtils.smoothstep(u,0,0.48);
+        foot.targetPos.set(
+          THREE.MathUtils.lerp(foot.swingStartPos.x,clearX,q),
+          THREE.MathUtils.lerp(foot.swingStartPos.y,apexY,q),
+          THREE.MathUtils.lerp(foot.swingStartPos.z,clearZ,q));
       } else {
-        foot.plantedPos.set(topTargetX, topFootY, topTargetZ);
-        foot.targetPos.copy(foot.plantedPos);
-        foot.pitch = dampValue(foot.pitch, 0, 14, dt);
+        const q=THREE.MathUtils.smoothstep(u,0.48,1);
+        foot.targetPos.set(THREE.MathUtils.lerp(clearX,topTargetX,q),
+          THREE.MathUtils.lerp(apexY,topFootY,q),THREE.MathUtils.lerp(clearZ,topTargetZ,q));
       }
-
-      foot.roll = dampValue(foot.roll, 0, 14, dt);
-      _poleHint
-        .copy(_mantleFwd)
-        .addScaledVector(_mantleRight, foot.side * 0.14)
-        .addScaledVector(_upVec, 0.28)
-        .normalize();
-      solveTwoBoneIK(
-        hip,
-        foot.targetPos,
-        _poleHint,
-        this.anthropometry.thighLen,
-        this.anthropometry.shinLen,
-        foot.kneeTarget,
-        foot.targetPos,
-        0.992, KNEE_LIMITS, foot.prevKneePos
-      );
-
-      const invDt = 1 / Math.max(1e-4, dt);
+      // Keep each foot in its own sagittal plane, below its actual hip.
+      const sideOffset=_relToPelvis.copy(foot.targetPos).sub(hip).dot(_mantleRight);
+      foot.targetPos.addScaledVector(_mantleRight,-sideOffset);
+      const maxFootY=hip.y-legReach*0.23;
+      if(foot.targetPos.y>maxFootY){
+        foot.targetPos.y=maxFootY;
+        // Do not push into the front face before the sole clears the top.
+        const depth=_relToPelvis.copy(foot.targetPos).sub(m.ledgeLip).dot(_mantleFwd);
+        if(maxFootY<topFootY && depth> -0.12*h)
+          foot.targetPos.addScaledVector(_mantleFwd,-0.12*h-depth);
+      }
+      foot.pitch=dampValue(foot.pitch,0,18,dt);
+      foot.roll=dampValue(foot.roll,0,18,dt);
+      foot.pivotPitch=0;
+      foot.yaw=m.targetYaw;
+      foot.yawInitialized=true;
+      // No upward pole component: it makes deeply tucked knees flip into the torso.
+      _poleHint.copy(_mantleFwd).addScaledVector(_mantleRight,foot.side*0.18);
+      solveTwoBoneIK(hip,foot.targetPos,_poleHint,p.thighLen,p.shinLen,
+        foot.kneeTarget,foot.targetPos,0.999,KNEE_LIMITS);
+      if(t>=endT) {
+        foot.plantedPos.copy(foot.targetPos);
+        foot.plantedNormal.set(0,1,0);
+      }
+      const invDt=1/Math.max(1e-4,dt);
       foot.footVel.copy(foot.targetPos).sub(foot.prevTargetPos).multiplyScalar(invDt);
       foot.kneeVel.copy(foot.kneeTarget).sub(foot.prevKneePos).multiplyScalar(invDt);
-      if (foot.footVel.lengthSq() > 196) foot.footVel.setLength(14);
-      if (foot.kneeVel.lengthSq() > 196) foot.kneeVel.setLength(14);
+      if(foot.footVel.lengthSq()>100)foot.footVel.setLength(10);
+      if(foot.kneeVel.lengthSq()>100)foot.kneeVel.setLength(10);
       foot.prevTargetPos.copy(foot.targetPos);
       foot.prevKneePos.copy(foot.kneeTarget);
     };
