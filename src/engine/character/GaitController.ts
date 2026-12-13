@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { NarrowPassage } from './NarrowPassage';
+import { ObstacleLocomotion } from './ObstacleLocomotion';
 import { solveTwoBoneIK, KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
 import { dampValue, dampAngle } from '../math/spring';
 import type { CollisionWorld } from '../world/CollisionWorld';
@@ -34,6 +35,8 @@ export interface FootGaitState {
   wasSwing: boolean;
   locked: boolean;
   supportGroundY: number;
+  safePlant: THREE.Vector3;
+  safePlantValid: boolean;
   isSupported: boolean;
 }
 
@@ -284,12 +287,15 @@ function makeFootState(side: -1 | 1): FootGaitState {
     wasSwing: false,
     locked: true,
     supportGroundY: 0,
+    safePlant: new THREE.Vector3(),
+    safePlantValid: false,
     isSupported: true,
   };
 }
 
 export class GaitController {
   public readonly narrowPassage = new NarrowPassage();
+  public readonly obstacles = new ObstacleLocomotion();
   private narrowBlend = 0;
   private readonly wallHands = [-1,1].map(() => ({ valid:false, moving:false, phase:0, from:new THREE.Vector3(), target:new THREE.Vector3(), planted:new THREE.Vector3() }));
   private wallHandTravel = 0;
@@ -414,6 +420,8 @@ export class GaitController {
 
     const footFloorY = (lFootPos.y + rFootPos.y) * 0.5 - this.anthropometry.footSoleOffset;
     this.left.plantedPos.copy(lFootPos);
+    this.left.safePlant.copy(lFootPos);
+    this.left.safePlantValid=true;
     this.left.plantedNormal.set(0, 1, 0);
     this.left.swingStartPos.copy(lFootPos);
     this.left.targetPos.copy(lFootPos);
@@ -431,6 +439,8 @@ export class GaitController {
     this.left.isSupported = true;
 
     this.right.plantedPos.copy(rFootPos);
+    this.right.safePlant.copy(rFootPos);
+    this.right.safePlantValid=true;
     this.right.plantedNormal.set(0, 1, 0);
     this.right.swingStartPos.copy(rFootPos);
     this.right.targetPos.copy(rFootPos);
@@ -646,6 +656,8 @@ export class GaitController {
 
     const terrain = this.probeTerrain(world, pelvisPos, _moveNorm, moveMag > 0.08 || horizSpeed > 0.22);
     this.output.terrain = terrain;
+    if (grounded && !ragdollMode && !narrow && !this.mantle.active) this.obstacles.classify(world,pelvisPos,moveMag>0.08?moveDir:_moveNorm,terrain.centerY,this.anthropometry);
+    else this.obstacles.action='none';
     this.updateCeiling(world, pelvisPos, terrain.centerY, _moveNorm, horizSpeed, dt);
     this.smoothSlopeGrade = dampValue(this.smoothSlopeGrade, terrain.slopeGrade, 10, dt);
 
@@ -1794,6 +1806,14 @@ export class GaitController {
         .addScaledVector(_moveNorm, landDist)
         .addScaledVector(right, latFlare);
 
+      // For a low narrow obstacle, land past it instead of planting on its top.
+      if(this.obstacles.action==='step-over'){
+        const along=_relToPelvis.copy(this.obstacles.obstacleEnd).sub(hipPos).dot(_moveNorm);
+        if(along>0 && along<0.55*(this.anthropometry.footSoleOffset/0.08)){
+          const lateral=_relToPelvis.copy(this.obstacles.obstacleEnd).sub(_sampleXZ).dot(_moveNorm);
+          if(lateral>0)_sampleXZ.addScaledVector(_moveNorm,lateral);
+        }
+      }
       // Re-evaluate touchdown as the pelvis advances; a frozen goal can fall behind at running speed.
       _rayOrigin.set(_sampleXZ.x, Math.max(hipPos.y + 0.75, pelvisPos.y + 0.70), _sampleXZ.z);
       const landHit = world.raycast(_rayOrigin, _rayDown, 3.2, _footHit);
@@ -1819,6 +1839,7 @@ export class GaitController {
       }
 
       const deltaY = landY + this.anthropometry.footSoleOffset - foot.swingStartPos.y;
+      const steppingOver=this.obstacles.action==='step-over';
       const isClimbingStep = deltaY > 0.055;
       const isDescendingStep = deltaY < -0.055;
 
@@ -1849,7 +1870,10 @@ export class GaitController {
       _rayOrigin.set(tx, Math.max(hipPos.y + 0.75, pelvisPos.y + 0.70), tz);
       const curUnderHit = world.raycast(_rayOrigin, _rayDown, 3.2, _edgeHit);
       let ty: number;
-      if (isClimbingStep || terrain.isStairAscent) {
+      if (steppingOver) {
+        const apex=Math.max(foot.swingStartPos.y,endY,terrain.centerY+this.obstacles.height+this.anthropometry.footSoleOffset+0.09);
+        ty=swT<0.4?THREE.MathUtils.lerp(foot.swingStartPos.y,apex,THREE.MathUtils.smoothstep(swT,0,0.4)):THREE.MathUtils.lerp(apex,endY,THREE.MathUtils.smoothstep(swT,0.4,1));
+      } else if (isClimbingStep || terrain.isStairAscent) {
         const stairTargetY = terrain.aheadY + this.anthropometry.footSoleOffset;
         const apexY = Math.max(foot.swingStartPos.y, endY, midEdgeY, stairTargetY) + Math.max(0.14, baseLift * 0.72);
         if (swT < 0.38) {
@@ -1983,6 +2007,34 @@ export class GaitController {
       foot.targetPos.addScaledVector(right, push);
       if (!isSwing) {
         foot.plantedPos.addScaledVector(right, push * 0.5);
+      }
+    }
+
+    // Obstacle-aware correction before IK: preserve accepted ground contacts;
+    // don't convert side obstacles into steps just because a vertical ray hit them.
+    if(grounded && !this.narrowPassage.active && this.obstacles.action!=='step-over'){
+      const badSupport=foot.supportGroundY>-9&&!this.obstacles.acceptsSupport(foot.supportGroundY,foot.plantedNormal.y,terrain,this.anthropometry);
+      const safe=foot.safePlantValid?foot.safePlant:foot.plantedPos;
+      if(badSupport && !terrain.isStairAscent && terrain.centerNormalY>0.985 && terrain.aheadNormalY>0.985){
+        foot.targetPos.y=Math.max(terrain.centerY+this.anthropometry.footSoleOffset,foot.targetPos.y);
+      }
+      const corrected=this.obstacles.correctFoot(world,hipPos,foot.prevTargetPos,foot.targetPos,safe,fwd,right,foot.side,terrain,this.anthropometry,isSwing,foot.plantedNormal);
+      if(corrected!==null){
+        foot.supportGroundY=corrected;
+        if(!isSwing){
+          foot.plantedPos.copy(foot.targetPos);
+          foot.locked=corrected>-9;
+        }
+      }
+      if(!isSwing&&foot.supportGroundY>-9&&this.obstacles.acceptsSupport(foot.supportGroundY,foot.plantedNormal.y,terrain,this.anthropometry)){
+        foot.safePlant.copy(foot.plantedPos);
+        foot.safePlantValid=true;
+      }
+      if(!isSwing&&corrected!==null&&corrected>-9){
+        // Short controlled corrective transfer, rather than an instantaneous lift.
+        const maxMove=2.5*dt;
+        _relToPelvis.copy(foot.targetPos).sub(foot.prevTargetPos);
+        if(_relToPelvis.length()>maxMove)foot.targetPos.copy(foot.prevTargetPos).add(_relToPelvis.setLength(maxMove));
       }
     }
 
