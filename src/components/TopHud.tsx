@@ -11,6 +11,7 @@ const STATE_LABELS: Record<CharacterLocomotionState, { label: string; colorClass
   ascend: { label: 'Підйом по сходах', colorClass: 'text-cyan-300' },
   descend: { label: 'Спуск по сходах', colorClass: 'text-teal-300' },
   slope: { label: 'Схил', colorClass: 'text-amber-300' },
+  squeeze: { label: 'Боком між стінами', colorClass: 'text-cyan-300' },
   climb: { label: 'Залазить', colorClass: 'text-sky-200' },
   airborne: { label: 'У повітрі', colorClass: 'text-amber-300' },
   ragdoll: { label: 'Регдол', colorClass: 'text-rose-300' },
