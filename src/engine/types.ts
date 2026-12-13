@@ -7,6 +7,7 @@ export type CharacterLocomotionState =
   | 'ascend'
   | 'descend'
   | 'slope'
+  | 'squeeze'
   | 'climb'
   | 'airborne'
   | 'ragdoll'
@@ -24,7 +25,8 @@ export type TeleportId =
   | 'bumps'
   | 'beam'
   | 'parkour'
-  | 'ceiling';
+  | 'ceiling'
+  | 'squeeze';
 
 export interface SimulationParams {
   characterHeight?: number;
