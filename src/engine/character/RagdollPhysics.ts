@@ -97,6 +97,7 @@ export class RagdollPhysics {
     this.rHand,
   ];
 
+  private mantleLegContacts = false;
   private readonly traversalHands = [new THREE.Vector3(),new THREE.Vector3()];
   private readonly traversalHandNormals = [new THREE.Vector3(),new THREE.Vector3()];
   private readonly traversalHandActive = [false,false];
@@ -111,7 +112,7 @@ export class RagdollPhysics {
   private readonly contactStartB = new THREE.Vector3();
   private capsules: BodyCapsule[] | null = null;
 
-  private solveBodyContacts(anchors: RigAnchors): void {
+  private solveBodyContacts(anchors: RigAnchors, legsOnly = false): void {
     if (!this.capsules) {
       const segment = (a: THREE.Vector3,b: THREE.Vector3,ownerA: PhysicsNode,ownerB: PhysicsNode,radius: number,group: number,trim=0): BodyCapsule =>
         ({a,b,ownerA,ownerB,radius,group,trim});
@@ -140,6 +141,7 @@ export class RagdollPhysics {
         const b=capsules[j];
         // Adjacent bones are intentionally connected, not independent colliders.
         if(a.group===b.group || (a.group===0 && b.group===1)) continue;
+        if(legsOnly && (a.group>3 || b.group>3 || (a.group<2 && b.group<2))) continue;
         this.contactStartA.copy(a.a).lerp(a.b,a.trim);
         this.contactStartB.copy(b.a).lerp(b.b,b.trim);
         closestSegmentParameters(this.contactStartA,a.b,this.contactStartB,b.b,this.contactParams);
@@ -519,6 +521,7 @@ export class RagdollPhysics {
   public resetAt(x: number, y: number, z: number, yaw = 0): void {
     this.ragdollMode = false;
     this.traversalHandActive.fill(false);
+    this.mantleLegContacts = false;
     this.getUpBlend = 1.0;
     this.hitStun = 0;
     this.muscleTone = 1;
@@ -625,6 +628,7 @@ export class RagdollPhysics {
     leftPlanted = false,
     rightPlanted = false
   ): void {
+    this.mantleLegContacts = gaitOut.mantleActive;
     const traversal=gaitOut.mantleActive||gaitOut.locomotionState==='squeeze';
     this.traversalHandActive[0]=traversal&&gaitOut.lHandContactActive;
     this.traversalHandActive[1]=traversal&&gaitOut.rHandContactActive;
@@ -765,7 +769,7 @@ export class RagdollPhysics {
       n.prevPos.copy(n.pos);
     }
 
-    const iterations = this.ragdollMode ? 9 : 6;
+    const iterations = this.ragdollMode || this.mantleLegContacts ? 9 : 6;
     const lShinR = !this.ragdollMode && lSwinging ? 0.042 : 0.065;
     const rShinR = !this.ragdollMode && rSwinging ? 0.042 : 0.065;
 
@@ -825,6 +829,10 @@ export class RagdollPhysics {
       this.separateNodes(this.lHand, this.rHand, 0.15);
       }
 
+      if (!this.ragdollMode && this.mantleLegContacts) {
+        this.solveBodyContacts(this.updateAnchors(pelvisTwist,shoulderTwist,pelvicList), true);
+      }
+
       // World OBB sphere constraints
       for (let i = 0; i < this.allNodes.length; i++) {
         const n = this.allNodes[i];
@@ -834,6 +842,18 @@ export class RagdollPhysics {
       // Mid-shin capsule collision against stairs/edges so shins never slice through step nosings
       this.resolveMidSegmentWorld(this.lKnee, this.lFoot, lShinR, world);
       this.resolveMidSegmentWorld(this.rKnee, this.rFoot, rShinR, world);
+      if (!this.ragdollMode && this.mantleLegContacts) {
+        const scale=this.anthropometry.footSoleOffset/0.08;
+        // Knee and foot contacts with the torso are solved again after world correction.
+        this.pushOutOfSegment(this.lKnee,this.pelvis.pos,this.chest.pos,0.155*scale);
+        this.pushOutOfSegment(this.rKnee,this.pelvis.pos,this.chest.pos,0.155*scale);
+        this.pushOutOfSegment(this.lFoot,this.pelvis.pos,this.chest.pos,0.155*scale);
+        this.pushOutOfSegment(this.rFoot,this.pelvis.pos,this.chest.pos,0.155*scale);
+        world.resolveSphere(this.lKnee.pos,null,this.lKnee.r,0,0);
+        world.resolveSphere(this.rKnee.pos,null,this.rKnee.r,0,0);
+        world.resolveSphere(this.lFoot.pos,null,this.lFoot.r,0,0);
+        world.resolveSphere(this.rFoot.pos,null,this.rFoot.r,0,0);
+      }
       if (this.ragdollMode) {
         const scale = this.anthropometry.footSoleOffset / 0.08;
         this.resolveMidSegmentWorld(this.pelvis, this.chest, 0.13 * scale, world);
