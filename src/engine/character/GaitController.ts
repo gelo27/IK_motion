@@ -290,6 +290,11 @@ function makeFootState(side: -1 | 1): FootGaitState {
 export class GaitController {
   public readonly narrowPassage = new NarrowPassage();
   private narrowBlend = 0;
+  private readonly wallHands = [-1,1].map(() => ({ valid:false, moving:false, phase:0, from:new THREE.Vector3(), target:new THREE.Vector3(), planted:new THREE.Vector3() }));
+  private wallHandTravel = 0;
+  private readonly wallHandPelvis = new THREE.Vector3();
+  private wallHandInitialized = false;
+  private readonly handSurfaceHit: RaycastHit = {dist:0,point:new THREE.Vector3(),normal:new THREE.Vector3(),collider:null as never};
   public anthropometry = { ...DEFAULT_ANTHROPOMETRY };
   public left: FootGaitState = makeFootState(-1);
   public right: FootGaitState = makeFootState(1);
@@ -376,6 +381,9 @@ export class GaitController {
     this.crouchDepth = 0;
     this.narrowPassage.reset();
     this.narrowBlend = 0;
+    this.wallHandInitialized = false;
+    this.wallHandTravel = 0;
+    for (const hand of this.wallHands) hand.valid=false;
     this.ceilingBlocked = false;
     this.recoveryHold = 0;
     this.runBlend = 0;
@@ -521,6 +529,7 @@ export class GaitController {
   }
 
   private startMantle(
+    world: CollisionWorld,
     pelvisPos: THREE.Vector3,
     lFootPos: THREE.Vector3,
     rFootPos: THREE.Vector3,
@@ -529,7 +538,7 @@ export class GaitController {
     const m = this.mantle;
     m.active = true;
     m.progress = 0;
-    m.duration = THREE.MathUtils.clamp(0.62 + probe.heightDelta * 0.24, 0.66, 0.92);
+    m.duration = THREE.MathUtils.clamp(0.88 + probe.heightDelta * 0.25, 1.05, 1.35);
     m.startPelvis.copy(pelvisPos);
     m.ledgeLip.copy(probe.ledgeLip);
     m.wallNormal.copy(probe.wallNormal);
@@ -543,19 +552,28 @@ export class GaitController {
 
     // Stand target on top of platform 0.44m past the lip
     m.topStandPos
-      .set(probe.ledgeLip.x, probe.topY + 0.87, probe.ledgeLip.z)
+      .set(probe.ledgeLip.x, probe.topY + this.anthropometry.standingPelvisHeight - 0.035, probe.ledgeLip.z)
       .addScaledVector(_mantleFwd, 0.44);
 
     // Plant both hands cleanly at shoulder width just inside the ledge lip
     m.lHandSpot
-      .set(probe.ledgeLip.x, probe.topY + 0.04, probe.ledgeLip.z)
+      .set(probe.ledgeLip.x, probe.topY + 0.06 * this.anthropometry.footSoleOffset / 0.08, probe.ledgeLip.z)
       .addScaledVector(_mantleFwd, 0.13)
-      .addScaledVector(_mantleRight, -0.19);
+      .addScaledVector(_mantleRight, -this.anthropometry.shoulderHalfWidth);
     m.rHandSpot
       .set(probe.ledgeLip.x, probe.topY + 0.04, probe.ledgeLip.z)
       .addScaledVector(_mantleFwd, 0.13)
-      .addScaledVector(_mantleRight, 0.19);
+      .addScaledVector(_mantleRight, this.anthropometry.shoulderHalfWidth);
 
+    // Verify each palm independently on the actual ledge, not an assumed plane.
+    for (const spot of [m.lHandSpot,m.rHandSpot]) {
+      _rayOrigin.copy(spot); _rayOrigin.y=probe.topY+0.30;
+      const hit=world.raycast(_rayOrigin,_rayDown,0.50,this.handSurfaceHit);
+      if(!hit || hit.normal.y<0.86 || Math.abs(hit.point.y-probe.topY)>0.08) {
+        m.active=false; m.cooldown=0.25; return;
+      }
+      spot.copy(hit.point).addScaledVector(hit.normal,0.06*this.anthropometry.footSoleOffset/0.08);
+    }
     // Pick higher/forward foot as lead leg
     m.leadSide = lFootPos.y >= rFootPos.y ? -1 : 1;
     m.targetPelvisPos.copy(pelvisPos);
@@ -655,9 +673,10 @@ export class GaitController {
       const refFloorY = grounded
         ? Math.max(-2, terrain.centerY)
         : Math.max(terrain.centerY, pelvisPos.y - 0.90);
-      probeClimbableLedge(world, pelvisPos, moveDir, refFloorY, this.ledgeProbe);
+      const p=this.anthropometry;
+      probeClimbableLedge(world, pelvisPos, moveDir, refFloorY, this.ledgeProbe, p.standingPelvisHeight, p.standingPelvisHeight+p.spineLen*0.88, p.standingPelvisHeight+p.spineLen+p.neckLen+0.16);
       if (this.ledgeProbe.found && this.ledgeProbe.dist < 0.58) {
-        this.startMantle(pelvisPos, this.left.plantedPos, this.right.plantedPos, this.ledgeProbe);
+        this.startMantle(world, pelvisPos, this.left.plantedPos, this.right.plantedPos, this.ledgeProbe);
       }
     }
 
@@ -1310,28 +1329,58 @@ export class GaitController {
       this.output.rHandContactActive = false;
       const normal = this.narrowPassage.normal;
       const h = this.anthropometry.footSoleOffset / 0.08;
+      if(!this.wallHandInitialized) {
+        this.wallHandPelvis.copy(pelvisPos);
+        this.wallHandInitialized=true;
+        this.wallHandTravel=0;
+      }
+      const travel=(pelvisPos.x-this.wallHandPelvis.x)*right.x+(pelvisPos.z-this.wallHandPelvis.z)*right.z;
+      this.wallHandPelvis.copy(pelvisPos);
+      this.wallHandTravel += Math.min(Math.abs(travel),0.04);
+      const direction = Math.abs(travel)>0.0002 ? Math.sign(travel) : Math.sign(moveDir.dot(right));
       for (const side of [-1,1] as const) {
+        const state=this.wallHands[side<0?0:1];
         const shoulder = side < 0 ? lShoulder : rShoulder;
-        _rayOrigin.copy(shoulder);
-        _rayOrigin.y -= 0.11*h;
-        _rayOrigin.addScaledVector(right,side*0.065*h);
-        _armPole.copy(normal).negate();
-        const hit = world.raycast(_rayOrigin,_armPole,0.68*h,_altFootHit);
-        if (!hit || hit.normal.dot(normal)<0.8) continue;
         const hand = side<0?this.output.lHandTarget:this.output.rHandTarget;
         const elbow = side<0?this.output.lElbowTarget:this.output.rElbowTarget;
-        _wallHandGoal.copy(hit.point).addScaledVector(normal,0.065*h);
-        _armPole.copy(normal).addScaledVector(right,side*0.22).addScaledVector(_upVec,-0.9).normalize();
+        const phase=(this.wallHandTravel/(0.34*h)+(side<0?0:0.5))%1;
+        const swing=phase>0.65;
+        const replant = !state.valid || (swing && !state.moving);
+        if(replant) {
+          _rayOrigin.copy(shoulder).addScaledVector(right,(side*0.055+direction*0.12)*h);
+          _rayOrigin.y-=0.10*h;
+          _armPole.copy(normal).negate();
+          const hit=world.raycast(_rayOrigin,_armPole,0.72*h,this.handSurfaceHit);
+          if(!hit || hit.normal.dot(normal)<0.8) {state.valid=false;continue;}
+          state.target.copy(hit.point).addScaledVector(normal,0.06*h);
+          if(!state.valid) state.planted.copy(state.target);
+          state.from.copy(state.planted);
+          state.valid=true;
+        }
+        if(!state.valid) continue;
+        if(swing) {
+          const u=THREE.MathUtils.smoothstep(phase,0.65,1);
+          state.planted.copy(state.from).lerp(state.target,u);
+          _wallHandGoal.copy(state.planted).addScaledVector(normal,0.055*h*Math.sin(u*Math.PI));
+          _wallHandGoal.y+=0.045*h*Math.sin(u*Math.PI);
+        } else {
+          if(state.moving) state.planted.copy(state.target);
+          _wallHandGoal.copy(state.planted);
+        }
+        state.moving=swing;
+        _armPole.copy(normal).addScaledVector(right,side*0.30).addScaledVector(_upVec,-0.9).normalize();
         solveTwoBoneIK(shoulder,_wallHandGoal,_armPole,this.anthropometry.upperArmLen,this.anthropometry.forearmLen,
-          _wallElbowGoal,_clampedHand,0.992,ELBOW_LIMITS);
+          _wallElbowGoal,_clampedHand,0.999,ELBOW_LIMITS);
         elbow.lerp(_wallElbowGoal,this.narrowBlend);
         hand.lerp(_clampedHand,this.narrowBlend);
-        if (side<0) {this.output.lHandPalmNormal.copy(normal);this.output.lHandContactActive=true;}
-        else {this.output.rHandPalmNormal.copy(normal);this.output.rHandContactActive=true;}
+        const planted=!swing && _clampedHand.distanceToSquared(_wallHandGoal)<0.0025;
+        if (side<0) {this.output.lHandPalmNormal.copy(normal);this.output.lHandContactActive=planted;}
+        else {this.output.rHandPalmNormal.copy(normal);this.output.rHandContactActive=planted;}
       }
       this.output.chestOffset.set(0,this.anthropometry.spineLen,0);
       this.output.headOffset.set(0,this.anthropometry.neckLen,0);
     }
+    if (!narrow) { this.wallHandInitialized=false; for(const hand of this.wallHands){hand.valid=false;hand.moving=false;} }
     this.output.mantleActive = false;
 
     // Determine human-readable locomotion state
