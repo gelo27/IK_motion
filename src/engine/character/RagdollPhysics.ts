@@ -97,6 +97,12 @@ export class RagdollPhysics {
     this.rHand,
   ];
 
+  private readonly traversalHands = [new THREE.Vector3(),new THREE.Vector3()];
+  private readonly traversalHandNormals = [new THREE.Vector3(),new THREE.Vector3()];
+  private readonly traversalHandActive = [false,false];
+  private readonly traversalPalm = new THREE.Vector3();
+  private readonly traversalElbow = new THREE.Vector3();
+  private readonly traversalPole = new THREE.Vector3();
   private readonly contactParams = new THREE.Vector2();
   private readonly contactA = new THREE.Vector3();
   private readonly contactB = new THREE.Vector3();
@@ -512,6 +518,7 @@ export class RagdollPhysics {
 
   public resetAt(x: number, y: number, z: number, yaw = 0): void {
     this.ragdollMode = false;
+    this.traversalHandActive.fill(false);
     this.getUpBlend = 1.0;
     this.hitStun = 0;
     this.muscleTone = 1;
@@ -618,6 +625,13 @@ export class RagdollPhysics {
     leftPlanted = false,
     rightPlanted = false
   ): void {
+    const traversal=gaitOut.mantleActive||gaitOut.locomotionState==='squeeze';
+    this.traversalHandActive[0]=traversal&&gaitOut.lHandContactActive;
+    this.traversalHandActive[1]=traversal&&gaitOut.rHandContactActive;
+    this.traversalHands[0].copy(gaitOut.lHandTarget);
+    this.traversalHands[1].copy(gaitOut.rHandTarget);
+    this.traversalHandNormals[0].copy(gaitOut.lHandPalmNormal);
+    this.traversalHandNormals[1].copy(gaitOut.rHandPalmNormal);
     const stiff = stiffness * (0.32 + 0.68 * this.getUpBlend) * (0.20 + 0.80 * this.muscleTone);
 
     // Gravity compensation when grounded so PD springs track target heights accurately
@@ -826,6 +840,28 @@ export class RagdollPhysics {
         this.resolveMidSegmentWorld(this.chest, this.head, 0.075 * scale, world);
         this.resolveMidSegmentWorld(this.lElbow, this.lHand, 0.05 * scale, world);
         this.resolveMidSegmentWorld(this.rElbow, this.rHand, 0.05 * scale, world);
+      }
+    }
+
+    // The PD motors alone can lag behind a moving torso. Re-solve a reachable
+    // planted palm against the actual, post-physics shoulder. Keep world collision.
+    if (!this.ragdollMode && (this.traversalHandActive[0]||this.traversalHandActive[1])) {
+      const a=this.updateAnchors(pelvisTwist,shoulderTwist,pelvicList);
+      for(let i=0;i<2;i++){
+        if(!this.traversalHandActive[i]) continue;
+        const hand=i===0?this.lHand:this.rHand, elbow=i===0?this.lElbow:this.rElbow;
+        const shoulder=i===0?a.lShoulder:a.rShoulder;
+        const goal=this.traversalHands[i], normal=this.traversalHandNormals[i];
+        this.traversalPole.copy(normal).addScaledVector(a.right,i===0?-0.35:0.35);
+        this.traversalPole.y-=0.8;
+        solveTwoBoneIK(shoulder,goal,this.traversalPole,this.anthropometry.upperArmLen,this.anthropometry.forearmLen,
+          this.traversalElbow,this.traversalPalm,0.999,ELBOW_LIMITS);
+        if(this.traversalPalm.distanceToSquared(goal)>0.0025) continue;
+        world.resolveSphere(this.traversalElbow,null,elbow.r,0,0);
+        world.resolveSphere(this.traversalPalm,null,hand.r,0,0);
+        if(this.traversalPalm.distanceToSquared(goal)>0.0025) continue;
+        elbow.pos.lerp(this.traversalElbow,0.85);
+        hand.pos.copy(this.traversalPalm);
       }
     }
 
