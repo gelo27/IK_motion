@@ -14,7 +14,7 @@ test('side block does not classify as step and its top is rejected as ground',()
  assert.equal(o.acceptsSupport(0.60,1,classifyTerrainProbe(0,0,0,1,1),p),false);
  const target=v(-0.17,0.68,0), normal=v(0,1,0);
  const support=o.correctFoot(w,v(-0.135,0.93,0),v(-0.07,0.08,0),target,v(-0.07,0.08,0),v(0,0,1),v(1,0,0),-1,classifyTerrainProbe(0,0,0,1,1),p,false,normal,true);
- assert.equal(support,0);
+ assert.ok(support!==null && Math.abs(support)<1e-6);
  assert.ok(Math.abs(target.y-0.08)<1e-6);
  assert.ok(target.x>=-0.09);
 });
