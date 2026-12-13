@@ -656,7 +656,7 @@ export class GaitController {
 
     const terrain = this.probeTerrain(world, pelvisPos, _moveNorm, moveMag > 0.08 || horizSpeed > 0.22);
     this.output.terrain = terrain;
-    if (grounded && !ragdollMode && !narrow && !this.mantle.active) this.obstacles.classify(world,pelvisPos,moveMag>0.08?moveDir:_moveNorm,terrain.centerY,this.anthropometry);
+    if (grounded && !ragdollMode && !narrow && !this.mantle.active && moveMag>0.08) this.obstacles.classify(world,pelvisPos,moveDir,terrain.centerY,this.anthropometry);
     else this.obstacles.action='none';
     this.updateCeiling(world, pelvisPos, terrain.centerY, _moveNorm, horizSpeed, dt);
     this.smoothSlopeGrade = dampValue(this.smoothSlopeGrade, terrain.slopeGrade, 10, dt);
@@ -2015,10 +2015,7 @@ export class GaitController {
     if(grounded && !this.narrowPassage.active && this.obstacles.action!=='step-over'){
       const badSupport=foot.supportGroundY>-9&&!this.obstacles.acceptsSupport(foot.supportGroundY,foot.plantedNormal.y,terrain,this.anthropometry);
       const safe=foot.safePlantValid?foot.safePlant:foot.plantedPos;
-      if(badSupport && !terrain.isStairAscent && terrain.centerNormalY>0.985 && terrain.aheadNormalY>0.985){
-        foot.targetPos.y=Math.max(terrain.centerY+this.anthropometry.footSoleOffset,foot.targetPos.y);
-      }
-      const corrected=this.obstacles.correctFoot(world,hipPos,foot.prevTargetPos,foot.targetPos,safe,fwd,right,foot.side,terrain,this.anthropometry,isSwing,foot.plantedNormal);
+      const corrected=this.obstacles.correctFoot(world,hipPos,foot.prevTargetPos,foot.targetPos,safe,fwd,right,foot.side,terrain,this.anthropometry,isSwing,foot.plantedNormal,badSupport);
       if(corrected!==null){
         foot.supportGroundY=corrected;
         if(!isSwing){
