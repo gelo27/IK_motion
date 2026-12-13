@@ -860,6 +860,12 @@ export class SimulationEngine {
       // Slow before overhead contact; stop at openings below the supported crouch range.
       const crouchSpeed = this.gait.ceilingBlocked ? 0 : 1 - Math.min(0.65, this.gait.crouchDepth * 1.1);
       targetSpeed *= crouchSpeed;
+      if (!passage.active && !gaitOut.mantleActive && this.ragdoll.grounded) {
+        const obstacle=this.gait.obstacles.action;
+        if(obstacle==='blocked' && !terrainProbe.isStairAscent && terrainProbe.aheadNormalY>0.985) targetSpeed=0;
+        else if(obstacle==='step-over') targetSpeed=Math.min(targetSpeed,0.85*characterScale*moveMag);
+        else if(obstacle==='step-up') targetSpeed=Math.min(targetSpeed,1.8*characterScale*moveMag);
+      }
       const pushPulse = 1.0 + 0.055 * Math.cos(this.gait.cycle * Math.PI * 4) * this.gait.strideWeight;
       let desiredVx = _moveDir.x * targetSpeed * pushPulse * landingSpeedScale;
       let desiredVz = _moveDir.z * targetSpeed * pushPulse * landingSpeedScale;
