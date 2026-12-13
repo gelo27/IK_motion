@@ -117,6 +117,9 @@ test('Hand-assisted mantle climbs 1.0m platform and wall contact triggers push-o
   const dt = 1 / 120;
   let sawClimbState = false;
   let sawHandContact = false;
+  let minimumKneeTorsoClearance = Infinity;
+  let observedLegTransfer = false;
+  const torso = new THREE.Vector3(), closest = new THREE.Vector3();
 
   for (let step = 0; step < 210; step++) {
     const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
@@ -144,7 +147,13 @@ test('Hand-assisted mantle climbs 1.0m platform and wall contact triggers push-o
       1.0,
       step * dt
     );
-    if (gaitOut.locomotionState === 'climb') sawClimbState = true;
+    if (gaitOut.locomotionState === 'climb') {
+      sawClimbState = true;
+      for (const [foot,hip] of [[gait.left,anchors.lHip],[gait.right,anchors.rHip]] as const) {
+        assert.ok(foot.targetPos.y < hip.y, 'Mantle foot target must stay below its hip');
+        if(foot.isSwing) observedLegTransfer=true;
+      }
+    }
     if (gaitOut.lHandContactActive || gaitOut.rHandContactActive) sawHandContact = true;
 
     ragdoll.applyActiveLocomotionForces(
@@ -176,8 +185,18 @@ test('Hand-assisted mantle climbs 1.0m platform and wall contact triggers push-o
       gait.left.isSwing || gaitOut.mantleActive,
       gait.right.isSwing || gaitOut.mantleActive
     );
+    if(gaitOut.mantleActive){
+      torso.subVectors(ragdoll.chest.pos,ragdoll.pelvis.pos);
+      for(const knee of [ragdoll.lKnee,ragdoll.rKnee]){
+        const t=THREE.MathUtils.clamp(closest.subVectors(knee.pos,ragdoll.pelvis.pos).dot(torso)/Math.max(torso.lengthSq(),1e-8),0,1);
+        closest.copy(ragdoll.pelvis.pos).addScaledVector(torso,t);
+        minimumKneeTorsoClearance=Math.min(minimumKneeTorsoClearance,knee.pos.distanceTo(closest));
+      }
+    }
   }
 
+  assert.ok(observedLegTransfer, 'Mantle must include an actual foot transfer');
+  assert.ok(minimumKneeTorsoClearance > 0.15, `Knee entered torso core during climb: ${minimumKneeTorsoClearance}`);
   assert.equal(sawClimbState, true, 'Character should trigger hand-assisted climb state on 1.0m platform');
   assert.equal(sawHandContact, true, 'Hands should plant on platform lip during climb');
   assert.ok(ragdoll.pelvis.pos.y > 1.73, `Character pelvis should climb onto 1.0m top, got y=${ragdoll.pelvis.pos.y}`);
