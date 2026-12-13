@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { NarrowPassage } from './NarrowPassage';
 import { solveTwoBoneIK, KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
 import { dampValue, dampAngle } from '../math/spring';
 import type { CollisionWorld } from '../world/CollisionWorld';
@@ -287,6 +288,8 @@ function makeFootState(side: -1 | 1): FootGaitState {
 }
 
 export class GaitController {
+  public readonly narrowPassage = new NarrowPassage();
+  private narrowBlend = 0;
   public anthropometry = { ...DEFAULT_ANTHROPOMETRY };
   public left: FootGaitState = makeFootState(-1);
   public right: FootGaitState = makeFootState(1);
@@ -371,6 +374,8 @@ export class GaitController {
     this.strideWeight = 0;
     this.supportLean = 0;
     this.crouchDepth = 0;
+    this.narrowPassage.reset();
+    this.narrowBlend = 0;
     this.ceilingBlocked = false;
     this.recoveryHold = 0;
     this.runBlend = 0;
@@ -606,6 +611,8 @@ export class GaitController {
       this.mantle.cooldown = Math.max(0, this.mantle.cooldown - dt);
     }
 
+    const narrow = this.narrowPassage.active && grounded && !ragdollMode;
+    this.narrowBlend = dampValue(this.narrowBlend, narrow ? 1 : 0, 12, dt);
     const horizSpeed = Math.hypot(pelvisVel.x, pelvisVel.z);
     if (horizSpeed > 0.14) {
       _moveNorm.set(pelvisVel.x / horizSpeed, 0, pelvisVel.z / horizSpeed);
@@ -636,6 +643,7 @@ export class GaitController {
     if (
       !ragdollMode &&
       !this.mantle.active &&
+      !narrow &&
       this.crouchDepth < 0.08 &&
       this.mantle.cooldown <= 0 &&
       hitStun <= 0.05 &&
@@ -715,9 +723,9 @@ export class GaitController {
     const rawRunT = THREE.MathUtils.clamp((horizSpeed / paceScale - 2.65) / 1.65, 0, 1);
     const targetRunBlend = rawRunT * rawRunT * (3 - 2 * rawRunT);
     const climbDamp = terrain.isStairAscent || terrain.isStairDescent ? 0.18 : terrain.isSlope ? 0.45 : 1.0;
-    this.runBlend = dampValue(this.runBlend, targetRunBlend * climbDamp * (1 - Math.min(1, this.crouchDepth * 4)), 8, dt);
+    this.runBlend = dampValue(this.runBlend, targetRunBlend * (1-this.narrowBlend) * climbDamp * (1 - Math.min(1, this.crouchDepth * 4)), 8, dt);
 
-    const stanceRatio = turnInPlace ? 0.65 : THREE.MathUtils.lerp(0.58, 0.40, this.runBlend);
+    const stanceRatio = narrow ? 0.72 : turnInPlace ? 0.65 : THREE.MathUtils.lerp(0.58, 0.40, this.runBlend);
 
     // Stride sizing
     const gradeMag = Math.abs(this.smoothSlopeGrade);
@@ -731,6 +739,7 @@ export class GaitController {
     const legScale = (this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86;
     let strideHalf = Math.min(0.40 * legScale, 0.12 * legScale + horizSpeed * 0.10) * this.strideWeight * slopeStrideScale;
     strideHalf *= 1 - Math.min(0.35, this.crouchDepth * 0.55);
+    if (narrow) strideHalf = Math.min(strideHalf, 0.18 * legScale);
     if (turnInPlace && !isStumbling) strideHalf = 0;
     if (terrain.isStairAscent) {
       strideHalf = Math.max(strideHalf, 0.25 * this.strideWeight);
@@ -750,10 +759,10 @@ export class GaitController {
     const cycleSin = Math.sin(this.cycle * Math.PI * 2);
     const cycleCos = Math.cos(this.cycle * Math.PI * 2);
 
-    const targetPelvisTwist = cycleCos * 0.115 * this.strideWeight;
+    const targetPelvisTwist = cycleCos * 0.115 * this.strideWeight * (1-this.narrowBlend*0.9);
     const targetShoulderTwist = -targetPelvisTwist * 1.18;
     const landBalW = Math.min(1, landingBalanceTimer * 2.2);
-    const targetPelvicList = cycleSin * 0.020 * this.strideWeight + landingSide * 0.025 * landBalW;
+    const targetPelvicList = cycleSin * 0.020 * this.strideWeight * (1-this.narrowBlend*0.5) + landingSide * 0.025 * landBalW;
     const targetWeightShift = -cycleSin * 0.032 * this.strideWeight + landingSide * 0.065 * landBalW;
 
     this.pelvisTwist = dampValue(this.pelvisTwist, targetPelvisTwist, 12, dt);
@@ -982,7 +991,7 @@ export class GaitController {
       this.anthropometry.standingPelvisHeight - walkBaseDrop - runBaseDrop - climbSoft - descendSoft;
 
     const effectiveLandingSquash = landingTier > 0 ? landingSquash * landingCurve : landingSquash;
-    let nextTargetPelvisY = this.smoothFloorY + standingPelvisY + strideBob - effectiveLandingSquash - this.crouchDepth * 0.82;
+    let nextTargetPelvisY = this.smoothFloorY + standingPelvisY + strideBob - effectiveLandingSquash - this.crouchDepth * 0.82 - 0.035*this.narrowBlend;
     // Limit pelvis height using the actual reach of planted, supported legs.
     // Leave flight, mantling and unsupported feet out of the constraint.
     if (grounded && params.ikFootLock && this.runBlend < 0.5 && landingTier === 0 && !terrain.isStairAscent && !(terrain.isSlope && this.smoothSlopeGrade > 0.06)) {
@@ -1293,6 +1302,36 @@ export class GaitController {
       }
     }
 
+    if (narrow) {
+      // Face one wall, slide hands over its surface; never apply the regular push-off.
+      this.output.wallPushStrength = 0;
+      this.output.wallPushDir.set(0,0,0);
+      this.output.lHandContactActive = false;
+      this.output.rHandContactActive = false;
+      const normal = this.narrowPassage.normal;
+      const h = this.anthropometry.footSoleOffset / 0.08;
+      for (const side of [-1,1] as const) {
+        const shoulder = side < 0 ? lShoulder : rShoulder;
+        _rayOrigin.copy(shoulder);
+        _rayOrigin.y -= 0.11*h;
+        _rayOrigin.addScaledVector(right,side*0.065*h);
+        _armPole.copy(normal).negate();
+        const hit = world.raycast(_rayOrigin,_armPole,0.68*h,_altFootHit);
+        if (!hit || hit.normal.dot(normal)<0.8) continue;
+        const hand = side<0?this.output.lHandTarget:this.output.rHandTarget;
+        const elbow = side<0?this.output.lElbowTarget:this.output.rElbowTarget;
+        _wallHandGoal.copy(hit.point).addScaledVector(normal,0.065*h);
+        _armPole.copy(normal).addScaledVector(right,side*0.22).addScaledVector(_upVec,-0.9).normalize();
+        solveTwoBoneIK(shoulder,_wallHandGoal,_armPole,this.anthropometry.upperArmLen,this.anthropometry.forearmLen,
+          _wallElbowGoal,_clampedHand,0.992,ELBOW_LIMITS);
+        elbow.lerp(_wallElbowGoal,this.narrowBlend);
+        hand.lerp(_clampedHand,this.narrowBlend);
+        if (side<0) {this.output.lHandPalmNormal.copy(normal);this.output.lHandContactActive=true;}
+        else {this.output.rHandPalmNormal.copy(normal);this.output.rHandContactActive=true;}
+      }
+      this.output.chestOffset.set(0,this.anthropometry.spineLen,0);
+      this.output.headOffset.set(0,this.anthropometry.neckLen,0);
+    }
     this.output.mantleActive = false;
 
     // Determine human-readable locomotion state
@@ -1303,6 +1342,8 @@ export class GaitController {
       state = 'getup';
     } else if (!grounded) {
       state = 'airborne';
+    } else if (narrow) {
+      state = 'squeeze';
     } else if (horizSpeed > 0.32 || moveMag > 0.12) {
       if (terrain.isStairAscent) state = 'ascend';
       else if (terrain.isStairDescent) state = 'descend';
@@ -1675,6 +1716,7 @@ export class GaitController {
       }
     }
 
+    if (this.narrowPassage.active) { targetPitch=0; targetRoll=0; pivotPitch=0; foot.yaw=dampAngle(foot.yaw,bodyYaw,18,dt); }
     foot.pivotPitch = dampValue(foot.pivotPitch, pivotPitch, 16, dt);
     foot.pitch = dampValue(foot.pitch, targetPitch, 16, dt);
     foot.roll = dampValue(foot.roll, targetRoll, 16, dt);
@@ -1766,7 +1808,7 @@ export class GaitController {
       const tz = THREE.MathUtils.lerp(foot.swingStartPos.z, _sampleXZ.z, horizT);
 
       const speedStepScale = Math.min(1.42, 0.54 + horizSpeed * 0.22);
-      const baseLift = params.stepHeight * speedStepScale * this.strideWeight * (1 + this.runBlend * 0.18) * (1 - Math.min(0.35, this.crouchDepth * 0.55));
+      const baseLift = (this.narrowPassage.active ? Math.min(params.stepHeight,0.10) : params.stepHeight) * speedStepScale * this.strideWeight * (1 + this.runBlend * 0.18) * (1 - Math.min(0.35, this.crouchDepth * 0.55));
       const endY = landY + this.anthropometry.footSoleOffset;
 
       // One shared under-foot probe for clearance and support.
