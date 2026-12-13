@@ -251,6 +251,7 @@ export class HumanoidRig {
     const g = this.simplePart(new THREE.CapsuleGeometry(0.038, 0.04, 5, 12), matPalm);
     g.children[0].rotation.x = Math.PI/2;
     g.children[0].scale.y = 0.85;
+    g.children[0].scale.z = 0.06 / 0.038;
     return g;
   }
 
