@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
 import type { CollisionWorld } from '../world/CollisionWorld';
 import type { RaycastHit } from '../types';
 
@@ -82,22 +83,25 @@ export function createEmptyWallProbe(): WallProbeResult {
 
 /**
  * Pure threshold helper (unit-tested) to decide whether an obstacle face is a climbable ledge
- * requiring hands (above knee height ~0.38m up to chest/overhead mantle ~1.28m) vs a tall wall.
+ * requiring hands (hip height up to reachable upper ledges) vs a tall wall.
  */
-export function isClimbableLedgeHeight(heightDelta: number, topNormalY: number): boolean {
-  return topNormalY > 0.86 && heightDelta >= 0.42 && heightDelta <= 1.28;
+export function isClimbableLedgeHeight(heightDelta: number, topNormalY: number, hipHeight = DEFAULT_ANTHROPOMETRY.standingPelvisHeight, maxHeight = 1.28): boolean {
+  return topNormalY > 0.86 && heightDelta + 1e-5 >= hipHeight && heightDelta <= maxHeight;
 }
 
 /**
  * Probes forward in moveDir for a vertical obstacle face whose top surface is higher than knee height
- * (0.38m .. 1.28m) with clear headroom above it, suitable for hand-assisted mantling.
+ * (at least hip height) with clear headroom above it, suitable for hand-assisted mantling.
  */
 export function probeClimbableLedge(
   world: CollisionWorld,
   pelvisPos: THREE.Vector3,
   moveDir: THREE.Vector3,
   floorY: number,
-  out: LedgeProbeResult
+  out: LedgeProbeResult,
+  hipHeight = DEFAULT_ANTHROPOMETRY.standingPelvisHeight,
+  maxHeight = 1.28,
+  standingHeight = 1.8
 ): LedgeProbeResult {
   out.found = false;
 
@@ -107,7 +111,7 @@ export function probeClimbableLedge(
   _rayDir.set(moveDir.x / dirLen, 0, moveDir.z / dirLen);
 
   // Probe from shin-top to chest heights (ignoring stairs and ramps)
-  const probeHeights = [floorY + 0.34, floorY + 0.56, floorY + 0.84, floorY + 1.12];
+  const probeHeights = [floorY + hipHeight * 0.5, floorY + hipHeight * 0.82, floorY + hipHeight, floorY + maxHeight * 0.93];
   let bestWallHit = false;
   let wallDist = 0.68;
   let wallPointX = 0;
@@ -156,9 +160,9 @@ export function probeClimbableLedge(
   // Probe top surface 0.14m behind the wall face
   const topSampleX = wallPointX - wallNormalX * 0.14;
   const topSampleZ = wallPointZ - wallNormalZ * 0.14;
-  _rayOrigin.set(topSampleX, floorY + 1.65, topSampleZ);
+  _rayOrigin.set(topSampleX, floorY + maxHeight + 0.37, topSampleZ);
 
-  if (!world.raycast(_rayOrigin, _down, 1.62, _topHit)) {
+  if (!world.raycast(_rayOrigin, _down, maxHeight + 0.34, _topHit)) {
     return out;
   }
   if (_topHit.collider.surfaceType === 'stairs' || _topHit.collider.surfaceType === 'ramp') {
@@ -166,7 +170,7 @@ export function probeClimbableLedge(
   }
 
   const heightDelta = _topHit.point.y - floorY;
-  if (!isClimbableLedgeHeight(heightDelta, _topHit.normal.y)) {
+  if (!isClimbableLedgeHeight(heightDelta, _topHit.normal.y, hipHeight, maxHeight)) {
     return out;
   }
 
@@ -189,7 +193,7 @@ export function probeClimbableLedge(
   // Ensure standing headroom above both the lip and landing area
   _rayOrigin.set(backSampleX, _topHit.point.y + 0.08, backSampleZ);
   _rayDir.set(0, 1, 0);
-  if (world.raycast(_rayOrigin, _rayDir, 1.10, _headHit)) {
+  if (world.raycast(_rayOrigin, _rayDir, standingHeight - 0.08, _headHit)) {
     return out;
   }
 
