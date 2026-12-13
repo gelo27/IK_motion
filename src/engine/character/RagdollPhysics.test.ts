@@ -90,11 +90,11 @@ test('RagdollPhysics + GaitController remain stable for 120 fixed substeps when 
   assert.ok(ragdoll.pelvis.vel.length() < 1.0, `Unexpected standing velocity=${ragdoll.pelvis.vel.length()}`);
 });
 
-test('Hand-assisted mantle climbs 0.72m platform and wall contact triggers push-off', () => {
+test('Hand-assisted mantle climbs 1.0m platform and wall contact triggers push-off', () => {
   const world = new CollisionWorld();
   world.addOBB(0, -0.5, 0, 30, 1.0, 30, 0, 0, 0, 'floor', 0.9);
-  // 0.72m climbable platform ahead at z = -2.05 (front face at z = -0.55, 3.0m deep)
-  world.addOBB(0, 0.36, -2.05, 2.4, 0.72, 3.0, 0, 0, 0, 'stone', 0.9);
+  // 1.0m climbable platform ahead at z = -2.05 (front face at z = -0.55, 3.0m deep)
+  world.addOBB(0, 0.50, -2.05, 2.4, 1.0, 3.0, 0, 0, 0, 'stone', 0.9);
 
   const ragdoll = new RagdollPhysics();
   const gait = new GaitController();
@@ -118,7 +118,7 @@ test('Hand-assisted mantle climbs 0.72m platform and wall contact triggers push-
   let sawClimbState = false;
   let sawHandContact = false;
 
-  for (let step = 0; step < 140; step++) {
+  for (let step = 0; step < 210; step++) {
     const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
     const gaitOut = gait.update(
       dt,
@@ -178,9 +178,9 @@ test('Hand-assisted mantle climbs 0.72m platform and wall contact triggers push-
     );
   }
 
-  assert.equal(sawClimbState, true, 'Character should trigger hand-assisted climb state on 0.72m platform');
+  assert.equal(sawClimbState, true, 'Character should trigger hand-assisted climb state on 1.0m platform');
   assert.equal(sawHandContact, true, 'Hands should plant on platform lip during climb');
-  assert.ok(ragdoll.pelvis.pos.y > 1.45, `Character pelvis should climb onto 0.72m top, got y=${ragdoll.pelvis.pos.y}`);
+  assert.ok(ragdoll.pelvis.pos.y > 1.73, `Character pelvis should climb onto 1.0m top, got y=${ragdoll.pelvis.pos.y}`);
   const endAnchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
   const footSepRight = ragdoll.rFoot.pos.clone().sub(ragdoll.lFoot.pos).dot(endAnchors.right);
   assert.ok(footSepRight > 0.12, `Feet must stay uncrossed after climb (sep=${footSepRight.toFixed(3)})`);
