@@ -34,6 +34,7 @@ export const ARENA_TELEPORTS: Record<TeleportId, ArenaTeleport> = {
   bumps: { x: -0.8, y: 0.02, z: 2.2, yaw: 0 },
   beam: { x: 7.4, y: 0.72, z: 3.4, yaw: 0 },
   parkour: { x: 11.5, y: 0.02, z: -2.0, yaw: 0 },
+  squeeze: { x: 12, y: 0.02, z: 10.0, yaw: 0 },
   ceiling: { x: -12, y: 0.02, z: 2.0, yaw: 0 },
 };
 
@@ -266,6 +267,10 @@ export class ArenaBuilder {
       this.addObstacle(-13.2, clearance * 0.5, z, 0.20, clearance, 0.25, wallMat);
       this.addObstacle(-10.8, clearance * 0.5, z, 0.20, clearance, 0.25, wallMat);
     }
+
+    // Narrow gap test: two facing walls, 0.66 m clear width, open at both ends.
+    this.addObstacle(11.47, 1.1, 14.0, 0.40, 2.2, 5.0, wallMat, 0, 0, 0, 'stone', 0.9);
+    this.addObstacle(12.53, 1.1, 14.0, 0.40, 2.2, 5.0, wallMat, 0, 0, 0, 'stone', 0.9);
 
     // 7. Landmark Tall Pylons in outer perimeter for depth perception & outdoor vista framing
     const pylonMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.75, metalness: 0.25 });
