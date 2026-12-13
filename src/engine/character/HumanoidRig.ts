@@ -199,179 +199,58 @@ export class HumanoidRig {
     return geo;
   }
 
-  private buildTorsoAssembly(
-    matShell: THREE.Material,
-    matDark: THREE.Material,
-    matJoint: THREE.Material
-  ): THREE.Group {
+  private simplePart(geometry: THREE.BufferGeometry, material: THREE.Material, castShadow = true): THREE.Group {
     const g = new THREE.Group();
-
-    const core = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.155, 0.125, 0.34, 14)), matShell);
-    core.castShadow = true;
-    core.receiveShadow = true;
-    g.add(core);
-
-    const chestPlate = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.26, 0.19, 0.19)), matShell);
-    chestPlate.position.set(0, 0.055, 0.015);
-    chestPlate.castShadow = true;
-    g.add(chestPlate);
-
-    const spinePod = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.12, 0.24, 0.08)), matDark);
-    spinePod.position.set(0, 0.02, -0.105);
-    spinePod.castShadow = true;
-    g.add(spinePod);
-
-    const shoulderBar = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.055, 0.055, 0.43, 12)), matJoint);
-    shoulderBar.rotation.z = Math.PI * 0.5;
-    shoulderBar.position.set(0, 0.13, 0);
-    shoulderBar.castShadow = true;
-    g.add(shoulderBar);
-
+    const mesh = new THREE.Mesh(this.trackGeo(geometry), material);
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = true;
+    g.add(mesh);
     this.rootGroup.add(g);
     return g;
   }
 
-  private buildPelvisAssembly(matDark: THREE.Material, matJoint: THREE.Material): THREE.Group {
-    const g = new THREE.Group();
-    const belt = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.135, 0.125, 0.11, 14)), matDark);
-    belt.castShadow = true;
-    g.add(belt);
-
-    const hipAxle = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.048, 0.048, 0.27, 10)), matJoint);
-    hipAxle.rotation.z = Math.PI * 0.5;
-    hipAxle.castShadow = true;
-    g.add(hipAxle);
-
-    this.rootGroup.add(g);
+  private buildTorsoAssembly(matShell: THREE.Material, _matDark: THREE.Material, _matJoint: THREE.Material): THREE.Group {
+    // One smooth capsule, aligned with the pelvis-to-chest segment.
+    const g = this.simplePart(new THREE.CapsuleGeometry(0.155, 0.30, 6, 14), matShell);
+    g.children[0].scale.set(1.10, 1, 0.88);
     return g;
   }
 
-  private buildHeadAssembly(
-    matHead: THREE.Material,
-    matDark: THREE.Material,
-    matVisor: THREE.Material,
-    matJoint: THREE.Material
-  ): THREE.Group {
-    const g = new THREE.Group();
-
-    const dome = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.145, 18, 14)), matHead);
-    dome.scale.set(0.95, 1.04, 1.05);
-    dome.castShadow = true;
-    g.add(dome);
-
-    const visor = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.185, 0.068, 0.09)), matVisor);
-    visor.position.set(0, 0.015, 0.108);
-    g.add(visor);
-
-    const jaw = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.15, 0.055, 0.12)), matDark);
-    jaw.position.set(0, -0.075, 0.05);
-    g.add(jaw);
-
-    const earGeo = this.trackGeo(new THREE.CylinderGeometry(0.036, 0.036, 0.03, 10));
-    earGeo.rotateZ(Math.PI * 0.5);
-    const lEar = new THREE.Mesh(earGeo, matJoint);
-    lEar.position.set(-0.142, 0.01, 0);
-    const rEar = new THREE.Mesh(earGeo, matJoint);
-    rEar.position.set(0.142, 0.01, 0);
-    g.add(lEar, rEar);
-
-    this.rootGroup.add(g);
+  private buildPelvisAssembly(matDark: THREE.Material, _matJoint: THREE.Material): THREE.Group {
+    const g = this.simplePart(new THREE.SphereGeometry(0.14, 14, 10), matDark);
+    g.children[0].scale.set(1.12, 0.70, 0.90);
     return g;
   }
 
-  private buildCapsulePart(
-    r: number,
-    len: number,
-    matMain: THREE.Material,
-    matCap: THREE.Material,
-    castShadow = true
-  ): THREE.Group {
-    const g = new THREE.Group();
-    const cyl = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(r, r, len, 12)), matMain);
-    cyl.castShadow = castShadow;
-    g.add(cyl);
-
-    const sphGeo = this.trackGeo(new THREE.SphereGeometry(r, 12, 8));
-    const top = new THREE.Mesh(sphGeo, matCap);
-    top.position.y = len * 0.5;
-    const bot = new THREE.Mesh(sphGeo, matCap);
-    bot.position.y = -len * 0.5;
-    g.add(top, bot);
-
-    this.rootGroup.add(g);
+  private buildHeadAssembly(matHead: THREE.Material, _matDark: THREE.Material, matVisor: THREE.Material, _matJoint: THREE.Material): THREE.Group {
+    const g = this.simplePart(new THREE.SphereGeometry(0.145, 18, 14), matHead);
+    // Small flush forward marker retains readable facing direction.
+    const marker = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.145, 16, 8, -0.55, 1.1, 1.30, 0.44)), matVisor);
+    marker.rotation.y = Math.PI / 2;
+    marker.scale.setScalar(1.006);
+    g.add(marker);
     return g;
   }
 
-  private buildLimbSegment(
-    rTop: number,
-    rBot: number,
-    len: number,
-    matMain: THREE.Material,
-    matJoint: THREE.Material,
-    matTrim: THREE.Material
-  ): THREE.Group {
-    const g = new THREE.Group();
+  private buildCapsulePart(r: number, len: number, matMain: THREE.Material, _matCap: THREE.Material, castShadow = true): THREE.Group {
+    return this.simplePart(new THREE.CapsuleGeometry(r, len, 5, 12), matMain, castShadow);
+  }
 
-    const shaft = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(rTop, rBot, len, 12)), matMain);
-    shaft.castShadow = true;
-    shaft.receiveShadow = true;
-    g.add(shaft);
+  private buildLimbSegment(rTop: number, rBot: number, len: number, matMain: THREE.Material, _matJoint: THREE.Material, _matTrim: THREE.Material): THREE.Group {
+    return this.simplePart(new THREE.CapsuleGeometry((rTop+rBot)*0.5, len, 5, 12), matMain);
+  }
 
-    const topCap = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(rTop * 0.96, 12, 8)), matJoint);
-    topCap.position.y = len * 0.5;
-    topCap.castShadow = true;
-    g.add(topCap);
-
-    const collar = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(rBot * 1.06, rBot * 1.06, 0.055, 12)), matTrim);
-    collar.position.y = -len * 0.36;
-    g.add(collar);
-
-    const botCap = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(rBot * 0.96, 12, 8)), matJoint);
-    botCap.position.y = -len * 0.5;
-    botCap.castShadow = true;
-    g.add(botCap);
-
-    this.rootGroup.add(g);
+  private buildBootAssembly(matBoot: THREE.Material, _matSole: THREE.Material, _matTrim: THREE.Material): THREE.Group {
+    const g = this.simplePart(new THREE.CapsuleGeometry(0.055, 0.12, 5, 12), matBoot);
+    g.children[0].rotation.x = Math.PI/2;
+    g.children[0].position.set(0,-0.023,0.035);
     return g;
   }
 
-  private buildBootAssembly(
-    matBoot: THREE.Material,
-    matSole: THREE.Material,
-    matTrim: THREE.Material
-  ): THREE.Group {
-    const g = new THREE.Group();
-
-    const sole = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.115, 0.032, 0.23)), matSole);
-    sole.position.set(0, -0.062, 0.035);
-    sole.castShadow = true;
-    sole.receiveShadow = true;
-    g.add(sole);
-
-    const upper = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.105, 0.062, 0.195)), matBoot);
-    upper.position.set(0, -0.024, 0.03);
-    upper.castShadow = true;
-    g.add(upper);
-
-    const cuff = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.055, 0.058, 0.06, 10)), matTrim);
-    cuff.position.set(0, 0.015, -0.01);
-    g.add(cuff);
-
-    this.rootGroup.add(g);
-    return g;
-  }
-
-  private buildHandAssembly(matPalm: THREE.Material, matTrim: THREE.Material): THREE.Group {
-    const g = new THREE.Group();
-    const palm = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.078, 0.036, 0.105)), matPalm);
-    palm.castShadow = true;
-    g.add(palm);
-
-    const knuckle = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.072, 0.024, 0.032)), matTrim);
-    knuckle.position.set(0, 0.008, 0.038);
-    g.add(knuckle);
-
-    this.rootGroup.add(g);
+  private buildHandAssembly(matPalm: THREE.Material, _matTrim: THREE.Material): THREE.Group {
+    const g = this.simplePart(new THREE.CapsuleGeometry(0.038, 0.04, 5, 12), matPalm);
+    g.children[0].rotation.x = Math.PI/2;
+    g.children[0].scale.y = 0.85;
     return g;
   }
 
