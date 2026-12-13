@@ -10,19 +10,19 @@ import {
   probeWallContacts,
 } from './EnvironmentSensor';
 
-test('isClimbableLedgeHeight separates knee-high ledges from low steps and tall walls', () => {
+test('isClimbableLedgeHeight separates hip-high ledges from low steps and tall walls', () => {
   assert.equal(isClimbableLedgeHeight(0.18, 1.0), false); // ordinary stair step
-  assert.equal(isClimbableLedgeHeight(0.56, 1.0), true);  // above-knee block
+  assert.equal(isClimbableLedgeHeight(0.56, 1.0), false);  // below hip height
   assert.equal(isClimbableLedgeHeight(1.05, 1.0), true);  // chest-high platform
   assert.equal(isClimbableLedgeHeight(1.90, 1.0), false); // too tall wall
   assert.equal(isClimbableLedgeHeight(0.60, 0.5), false); // too sloped top
 });
 
-test('probeClimbableLedge detects knee-to-chest ledge ahead and rejects tall walls', () => {
+test('probeClimbableLedge detects hip-to-chest ledge ahead and rejects tall walls', () => {
   const world = new CollisionWorld();
   world.addOBB(0, -0.5, 0, 20, 1.0, 20, 0, 0, 0, 'floor');
-  // 0.72m tall platform at z = -1.5 (front face at z = -0.75)
-  world.addOBB(0, 0.36, -1.5, 2.0, 0.72, 1.5, 0, 0, 0, 'stone');
+  // 1.0m tall platform at z = -1.5 (front face at z = -0.75)
+  world.addOBB(0, 0.50, -1.5, 2.0, 1.0, 1.5, 0, 0, 0, 'stone');
   // 2.4m tall wall at x = 3.0, z = -1.5 (front face at z = -0.9)
   world.addOBB(3.0, 1.2, -1.5, 2.0, 2.4, 1.2, 0, 0, 0, 'stone');
 
@@ -31,7 +31,7 @@ test('probeClimbableLedge detects knee-to-chest ledge ahead and rejects tall wal
 
   probeClimbableLedge(world, new THREE.Vector3(0, 0.85, -0.32), moveFwd, 0, out);
   assert.equal(out.found, true);
-  assert.ok(Math.abs(out.topY - 0.72) < 0.02);
+  assert.ok(Math.abs(out.topY - 1.0) < 0.02);
   assert.ok(out.wallNormal.z > 0.9);
 
   probeClimbableLedge(world, new THREE.Vector3(3.0, 0.85, -0.45), moveFwd, 0, out);
@@ -75,3 +75,10 @@ test('probeClimbableLedge rejects stepped staircases (even untagged steep steps)
   assert.equal(out.found, false, 'Intermediate steps must never trigger hand mantle climb');
 });
 
+
+test('climb threshold follows standing hip height rather than current crouch',()=>{
+  assert.equal(isClimbableLedgeHeight(0.932,1),true);
+  assert.equal(isClimbableLedgeHeight(0.90,1),false);
+  assert.equal(isClimbableLedgeHeight(0.78,1,0.75,1.1),true);
+  assert.equal(isClimbableLedgeHeight(1.0,1,1.1,1.5),false);
+});
