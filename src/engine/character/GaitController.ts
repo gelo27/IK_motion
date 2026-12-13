@@ -1479,10 +1479,11 @@ export class GaitController {
     const h=p.footSoleOffset/0.08;
     const legReach=p.thighLen+p.shinLen;
     const armReach=p.upperArmLen+p.forearmLen;
-    const leanAngle=THREE.MathUtils.lerp(1.27,0.04,THREE.MathUtils.smoothstep(t,0.62,0.96));
+    const leanAngle=THREE.MathUtils.lerp(THREE.MathUtils.lerp(0.95,1.27,THREE.MathUtils.smoothstep(t,0.30,0.52)),0.04,THREE.MathUtils.smoothstep(t,0.65,0.96));
     const supportHeight=m.topY+Math.min(legReach*0.53,Math.max(p.footSoleOffset+legReach*0.27,armReach*0.90-p.spineLen*Math.cos(1.27)+p.footSoleOffset*0.75));
-    const closeDist=-0.26*h;
-    const cross=THREE.MathUtils.smoothstep(t,0.42,0.76);
+    const closeDist=-0.24*h;
+    const initialSupportY=m.topY+Math.max(0.06,armReach*0.78-p.spineLen*Math.cos(0.95));
+    const cross=THREE.MathUtils.smoothstep(t,0.36,0.76);
     const approach=THREE.MathUtils.smoothstep(t,0,0.19);
     const goalX=THREE.MathUtils.lerp(m.ledgeLip.x+_mantleFwd.x*closeDist,m.topStandPos.x,cross);
     const goalZ=THREE.MathUtils.lerp(m.ledgeLip.z+_mantleFwd.z*closeDist,m.topStandPos.z,cross);
@@ -1490,8 +1491,10 @@ export class GaitController {
     const targetZ=THREE.MathUtils.lerp(m.startPelvis.z,goalZ,approach);
     const pullY=t<0.20
       ? m.startPelvis.y-0.025*h*Math.sin(Math.PI*t/0.20)
-      : t<0.60
-        ? THREE.MathUtils.lerp(m.startPelvis.y,supportHeight,THREE.MathUtils.smoothstep(t,0.20,0.43))
+      : t<0.34
+        ? THREE.MathUtils.lerp(m.startPelvis.y,initialSupportY,THREE.MathUtils.smoothstep(t,0.20,0.34))
+        : t<0.60
+        ? THREE.MathUtils.lerp(initialSupportY,supportHeight,THREE.MathUtils.smoothstep(t,0.34,0.53))
         : THREE.MathUtils.lerp(supportHeight,m.topStandPos.y,THREE.MathUtils.smoothstep(t,0.60,0.96));
 
     m.targetPelvisPos.set(targetX, pullY, targetZ);
@@ -1573,8 +1576,8 @@ export class GaitController {
     // Separate lead/trailing leg paths. Never ask the foot to move into the
     // torso when the physical pelvis is still catching up with its target.
     const updateMantleFoot = (foot: FootGaitState, hip: THREE.Vector3, isLead: boolean) => {
-      const startT=isLead?0.28:0.58;
-      const endT=isLead?0.64:0.94;
+      const startT=isLead?0.35:0.61;
+      const endT=isLead?0.68:0.94;
       const u=THREE.MathUtils.clamp((t-startT)/(endT-startT),0,1);
       const topFootY=m.topY+p.footSoleOffset;
       const lateral=foot.side*p.hipHalfWidth;
