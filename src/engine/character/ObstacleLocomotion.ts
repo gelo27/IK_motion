@@ -69,18 +69,18 @@ export class ObstacleLocomotion {
    */
   correctFoot(world:CollisionWorld,hip:THREE.Vector3,previous:THREE.Vector3,target:THREE.Vector3,
     planted:THREE.Vector3,fwd:THREE.Vector3,right:THREE.Vector3,side:number,terrain:TerrainProbeResult,
-    p:AnthropometryConfig,swing:boolean,outNormal:THREE.Vector3):number|null {
+    p:AnthropometryConfig,swing:boolean,outNormal:THREE.Vector3,invalidSupport=false):number|null {
     if(terrain.centerY < -9 || terrain.isStairAscent || terrain.isStairDescent || terrain.centerNormalY<0.985 || terrain.aheadNormalY<0.985 || this.action==='step-up')return null;
     const h=p.footSoleOffset/0.08;
     const floor=terrain.centerY;
-    const lift=swing?Math.max(0,Math.min(0.22*h,target.y-floor-p.footSoleOffset)):0;
+    const lift=swing?Math.max(0,Math.min((invalidSupport?0.08:0.22)*h,target.y-floor-p.footSoleOffset)):0;
     this.start.copy(target);
     this.pole.copy(fwd).addScaledVector(right,side*0.025);
     // Fast path: only search if the planned foot/leg is close to non-support geometry.
     this.heel.copy(target).addScaledVector(fwd,-0.065*h);
     this.toe.copy(target).addScaledVector(fwd,0.12*h);
     solveTwoBoneIK(hip,target,this.pole,p.thighLen,p.shinLen,this.knee,this.end,0.992,KNEE_LIMITS);
-    const suspicious=target.y>floor+p.footSoleOffset+lift+0.085*h ||
+    const suspicious=invalidSupport || target.y>floor+p.footSoleOffset+lift+0.085*h ||
       world.capsuleBlocked(this.heel,this.toe,0.06*h,floor) ||
       world.capsuleBlocked(this.knee,this.end,0.055*h,floor) ||
       world.capsuleBlocked(hip,this.knee,0.065*h,floor) ||
@@ -114,7 +114,12 @@ export class ObstacleLocomotion {
     this.origin.set(planted.x,floor+0.18*h,planted.z);
     const old=world.raycast(this.origin,down,0.60*h,this.ground);
     if(old&&Math.abs(old.point.y-floor)<0.13*h){
-      target.copy(planted);target.y=old.point.y+p.footSoleOffset;outNormal.copy(old.normal);return old.point.y;
+      this.candidate.copy(planted);this.candidate.y=old.point.y+p.footSoleOffset;
+      this.heel.copy(this.candidate).addScaledVector(fwd,-0.065*h);
+      this.toe.copy(this.candidate).addScaledVector(fwd,0.12*h);
+      if(!world.capsuleBlocked(this.heel,this.toe,0.06*h,old.point.y)){
+        target.copy(this.candidate);outNormal.copy(old.normal);return old.point.y;
+      }
     }
     target.copy(hip);target.y=floor+p.footSoleOffset;
     outNormal.set(0,1,0);
