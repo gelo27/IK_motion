@@ -769,7 +769,7 @@ export class RagdollPhysics {
       n.prevPos.copy(n.pos);
     }
 
-    const iterations = this.ragdollMode || this.mantleLegContacts ? 9 : 6;
+    const iterations = this.ragdollMode ? 9 : 6;
     const lShinR = !this.ragdollMode && lSwinging ? 0.042 : 0.065;
     const rShinR = !this.ragdollMode && rSwinging ? 0.042 : 0.065;
 
@@ -827,10 +827,6 @@ export class RagdollPhysics {
       this.separateSegmentMid(anchors.lHip, this.lKnee, anchors.rHip, this.rKnee, 0.19);
       this.separateSegmentMid(this.lKnee.pos, this.lFoot, this.rKnee.pos, this.rFoot, 0.18);
       this.separateNodes(this.lHand, this.rHand, 0.15);
-      }
-
-      if (!this.ragdollMode && this.mantleLegContacts) {
-        this.solveBodyContacts(this.updateAnchors(pelvisTwist,shoulderTwist,pelvicList), true);
       }
 
       // World OBB sphere constraints
