@@ -74,6 +74,7 @@ export interface GaitFrameOutput {
   lHandContactActive: boolean;
   rHandContactActive: boolean;
   mantleActive: boolean;
+  mantleLegTransfer?: boolean;
   mantleTargetPelvis: THREE.Vector3;
   mantleYaw: number;
   wallPushDir: THREE.Vector3;
@@ -618,6 +619,7 @@ export class GaitController {
     stumbleTimer = 0
   ): GaitFrameOutput {
     this.output.stepEvents.length = 0;
+    this.output.mantleLegTransfer = false;
     this.output.wallPushStrength = 0;
     this.output.wallPushDir.set(0, 0, 0);
     this.output.lHandContactActive = false;
@@ -1483,12 +1485,13 @@ export class GaitController {
     const supportHeight=m.topY+Math.min(legReach*0.53,Math.max(p.footSoleOffset+legReach*0.27,armReach*0.90-p.spineLen*Math.cos(1.27)+p.footSoleOffset*0.75));
     const closeDist=-0.24*h;
     const initialSupportY=m.topY+Math.max(0.06,armReach*0.78-p.spineLen*Math.cos(0.95));
-    const cross=THREE.MathUtils.smoothstep(t,0.36,0.76);
-    const approach=THREE.MathUtils.smoothstep(t,0,0.19);
-    const goalX=THREE.MathUtils.lerp(m.ledgeLip.x+_mantleFwd.x*closeDist,m.topStandPos.x,cross);
-    const goalZ=THREE.MathUtils.lerp(m.ledgeLip.z+_mantleFwd.z*closeDist,m.topStandPos.z,cross);
-    const targetX=THREE.MathUtils.lerp(m.startPelvis.x,goalX,approach);
-    const targetZ=THREE.MathUtils.lerp(m.startPelvis.z,goalZ,approach);
+    // Preserve the previously verified approach to the palm support.
+    const approach=THREE.MathUtils.smoothstep(t,0,0.20);
+    const cross=THREE.MathUtils.smoothstep(t,0.20,0.54);
+    const finish=THREE.MathUtils.smoothstep(t,0.54,0.90);
+    const depth=THREE.MathUtils.lerp(THREE.MathUtils.lerp(closeDist,0.08*h,cross),0.44,finish);
+    const targetX=THREE.MathUtils.lerp(m.startPelvis.x,m.ledgeLip.x+_mantleFwd.x*depth,approach);
+    const targetZ=THREE.MathUtils.lerp(m.startPelvis.z,m.ledgeLip.z+_mantleFwd.z*depth,approach);
     const pullY=t<0.20
       ? m.startPelvis.y-0.025*h*Math.sin(Math.PI*t/0.20)
       : t<0.34
@@ -1660,6 +1663,7 @@ export class GaitController {
     this.output.pelvicList = this.pelvicList;
     this.output.weightShift = this.weightShift;
     this.output.mantleActive = true;
+    this.output.mantleLegTransfer = t >= 0.35;
     this.output.mantleTargetPelvis.copy(m.targetPelvisPos);
     this.output.mantleYaw = m.targetYaw;
     return this.output;
