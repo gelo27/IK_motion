@@ -531,6 +531,20 @@ export class SimulationEngine {
       moveMag > 0.08
     );
 
+    const passage = this.gait.narrowPassage;
+    const characterScale = this.ragdoll.anthropometry.footSoleOffset / 0.08;
+    if (this.ragdoll.grounded && !this.ragdoll.ragdollMode && !this.gait.mantle.active && this.ragdoll.getUpBlend > 0.9) {
+      passage.update(this.world,this.ragdoll.pelvis.pos,_moveDir,anchors.fwd,characterScale,dt);
+      if (passage.active) {
+        const along = _moveDir.dot(passage.tangent);
+        _moveDir.copy(passage.tangent).multiplyScalar(along < 0 ? -1 : 1);
+        targetSpeed = Math.min(targetSpeed,0.85*characterScale*moveMag)*Math.abs(along);
+        // Turn first, so shoulders never enter the gap in forward-walk orientation.
+        const alignment = -anchors.fwd.dot(passage.normal);
+        targetSpeed *= THREE.MathUtils.smoothstep(alignment,0.55,0.95);
+      } else if (passage.blocked) targetSpeed = 0;
+    } else passage.reset();
+
     // Biomechanical speed pacing on stairs and steep slopes so footfalls stay synced to treads
     if (terrainProbe.isStairAscent || terrainProbe.isStairDescent) {
       const stairCap = isSprinting ? 2.55 : 2.05;
@@ -546,8 +560,8 @@ export class SimulationEngine {
         const deltaYaw = THREE.MathUtils.clamp(diff * Math.min(1, dt * 12), -8 * dt, 8 * dt);
         this.ragdoll.facingYaw = wrapAngle(this.ragdoll.facingYaw + deltaYaw);
         this.ragdoll.pivotLimbsAroundPelvis(deltaYaw, null, null);
-      } else if (moveMag > 0.08) {
-        const targetYaw = Math.atan2(_moveDir.x, _moveDir.z);
+      } else if (moveMag > 0.08 || passage.active) {
+        const targetYaw = passage.active ? Math.atan2(-passage.normal.x,-passage.normal.z) : Math.atan2(_moveDir.x, _moveDir.z);
         const diff = wrapAngle(targetYaw - this.ragdoll.facingYaw);
         const maxStep = 5.8 * dt;
         const deltaYaw = THREE.MathUtils.clamp(diff * Math.min(1, dt * 8.5), -maxStep, maxStep);
@@ -562,6 +576,7 @@ export class SimulationEngine {
       }
     }
 
+    if (passage.active) this.ragdoll.updateAnchors(this.gait.pelvisTwist,this.gait.shoulderTwist,this.gait.pelvicList);
     this.ragdoll.groundY = Math.max(0, terrainProbe.centerY);
     this.latestSlopeDeg = Math.round(terrainProbe.slopeDegrees);
     if (this.ragdoll.jumpTimer > 0) this.ragdoll.jumpTimer = Math.max(0, this.ragdoll.jumpTimer - dt);
@@ -735,7 +750,7 @@ export class SimulationEngine {
     }
 
     // Jump trigger
-    if (this.input.jumpQueued && !this.ragdoll.ragdollMode && this.ragdoll.grounded && !this.gait.mantle.active && this.gait.crouchDepth < 0.08) {
+    if (this.input.jumpQueued && !this.ragdoll.ragdollMode && this.ragdoll.grounded && !this.gait.mantle.active && this.gait.crouchDepth < 0.08 && !passage.active) {
       const jumpVel = 9.3;
       this.ragdoll.jumpTimer = 0.26;
       this.ragdoll.isJumpAirborne = true;
@@ -849,6 +864,11 @@ export class SimulationEngine {
       let desiredVx = _moveDir.x * targetSpeed * pushPulse * landingSpeedScale;
       let desiredVz = _moveDir.z * targetSpeed * pushPulse * landingSpeedScale;
 
+      if (passage.active) {
+        const centerSpeed = THREE.MathUtils.clamp(passage.centerError*5,-0.35,0.35);
+        desiredVx += passage.normal.x*centerSpeed;
+        desiredVz += passage.normal.z*centerSpeed;
+      }
       // Biomechanical hand wall push-off: cancel into-wall crush at arm's reach and push back cleanly if compressed
       if (!gaitOut.mantleActive && gaitOut.wallPushStrength > 0.02) {
         const pushNx = gaitOut.wallPushDir.x;
@@ -865,7 +885,7 @@ export class SimulationEngine {
         desiredVz += pushNz * pushSpeed;
       }
 
-      if (this.params.advancedBodyIK) {
+      if (this.params.advancedBodyIK && !passage.active) {
         this.ragdoll.applyBodyIK(dt, gaitOut, this.gait.left.targetPos, this.gait.right.targetPos,
           this.gait.left.locked && !this.gait.left.isSwing && this.gait.left.isSupported,
           this.gait.right.locked && !this.gait.right.isSwing && this.gait.right.isSupported,
