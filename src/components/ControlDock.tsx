@@ -12,9 +12,11 @@ import type { QualityPreset, SimulationParams, TeleportId } from '../engine/type
 interface ControlDockProps {
   params: SimulationParams;
   ragdollActive: boolean;
+  manualStance: 'auto' | 'kneel_crawl' | 'prone_crawl';
   onUpdateParams: (next: Partial<SimulationParams>) => void;
   onTeleport: (id: TeleportId) => void;
   onJump: () => void;
+  onToggleCrawlStance: (stance: 'kneel_crawl' | 'prone_crawl') => void;
   onToggleRagdoll: () => void;
   onThrowBall: () => void;
   onResetProps: () => void;
@@ -28,6 +30,8 @@ const TELEPORT_LIST: Array<{ id: TeleportId; label: string }> = [
   { id: 'wave', label: 'Хвилі' },
   { id: 'bumps', label: 'Поріжки' },
   { id: 'parkour', label: 'Паркур' },
+  { id: 'climb', label: 'Стіна ↑' },
+  { id: 'rope', label: 'Мотузка' },
   { id: 'beam', label: 'Місток' },
   { id: 'squeeze', label: 'Вузький прохід' },
   { id: 'ceiling', label: 'Низька стеля' },
@@ -37,9 +41,11 @@ const TELEPORT_LIST: Array<{ id: TeleportId; label: string }> = [
 export function ControlDock({
   params,
   ragdollActive,
+  manualStance,
   onUpdateParams,
   onTeleport,
   onJump,
+  onToggleCrawlStance,
   onToggleRagdoll,
   onThrowBall,
   onResetProps,
@@ -56,22 +62,38 @@ export function ControlDock({
   return (
     <>
       {/* Touch actions fire on pointer-down, even while another finger owns the joystick. */}
-      <div className="mobile-actions fixed z-20 flex flex-col gap-2 items-end">
-        <button type="button" aria-label="Стрибок"
-          onPointerDown={e => { if (e.pointerType !== 'mouse') { e.preventDefault(); e.stopPropagation(); onJump(); } }}
-          onClick={e => { if (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse') onJump(); }}
-          className="mobile-action-button hud-surface w-16 h-16 rounded-full text-sm font-bold text-emerald-300 active:scale-95">
-          Стрибок
-        </button>
-        <div className="flex gap-2">
+      <div className="mobile-actions fixed z-20 flex flex-col gap-1.5 items-end">
+        <div className="flex gap-1.5 items-center">
+          <div className="flex flex-col gap-1.5">
+            <button type="button"
+              onPointerDown={e => { if (e.pointerType !== 'mouse') { e.preventDefault(); e.stopPropagation(); onToggleCrawlStance('kneel_crawl'); } }}
+              onClick={e => { if (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse') onToggleCrawlStance('kneel_crawl'); }}
+              className={`mobile-action-button hud-surface min-w-14 min-h-9 px-2 rounded-xl text-[11px] font-semibold ${manualStance === 'kneel_crawl' ? 'text-cyan-100 bg-cyan-500/30 border-cyan-400/50' : 'text-cyan-300'}`}>
+              Коліна
+            </button>
+            <button type="button"
+              onPointerDown={e => { if (e.pointerType !== 'mouse') { e.preventDefault(); e.stopPropagation(); onToggleCrawlStance('prone_crawl'); } }}
+              onClick={e => { if (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse') onToggleCrawlStance('prone_crawl'); }}
+              className={`mobile-action-button hud-surface min-w-14 min-h-9 px-2 rounded-xl text-[11px] font-semibold ${manualStance === 'prone_crawl' ? 'text-amber-100 bg-amber-500/30 border-amber-400/50' : 'text-amber-300'}`}>
+              Живіт
+            </button>
+          </div>
+          <button type="button" aria-label="Стрибок"
+            onPointerDown={e => { if (e.pointerType !== 'mouse') { e.preventDefault(); e.stopPropagation(); onJump(); } }}
+            onClick={e => { if (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse') onJump(); }}
+            className="mobile-action-button hud-surface w-16 h-16 rounded-full text-sm font-bold text-emerald-300 active:scale-95">
+            Стрибок
+          </button>
+        </div>
+        <div className="flex gap-1.5">
           <button type="button"
             onPointerDown={e => { if (e.pointerType !== 'mouse') { e.preventDefault(); e.stopPropagation(); onThrowBall(); } }}
             onClick={e => { if (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse') onThrowBall(); }}
-            className="mobile-action-button hud-surface min-w-14 min-h-12 px-2 rounded-xl text-xs font-semibold text-amber-300">М&apos;яч</button>
+            className="mobile-action-button hud-surface min-w-14 min-h-11 px-2 rounded-xl text-xs font-semibold text-amber-300">М&apos;яч</button>
           <button type="button"
             onPointerDown={e => { if (e.pointerType !== 'mouse') { e.preventDefault(); e.stopPropagation(); onToggleRagdoll(); } }}
             onClick={e => { if (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse') onToggleRagdoll(); }}
-            className={`mobile-action-button hud-surface min-w-14 min-h-12 px-2 rounded-xl text-xs font-semibold ${ragdollActive ? 'text-rose-200 bg-rose-500/25' : 'text-rose-300'}`}>
+            className={`mobile-action-button hud-surface min-w-14 min-h-11 px-2 rounded-xl text-xs font-semibold ${ragdollActive ? 'text-rose-200 bg-rose-500/25' : 'text-rose-300'}`}>
             {ragdollActive ? 'Встати' : 'Регдол'}
           </button>
         </div>
@@ -283,7 +305,7 @@ export function ControlDock({
             </div>
 
             <div className="mt-3 pt-2.5 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-              <span>WASD / Стрілки — рух · Shift — біг · Пробіл — стрибок · R — регдол · F — м&apos;яч</span>
+              <span>WASD / Стрілки — рух · C — на колінах · X — на животі · Пробіл — стрибок / встати · R — регдол · F — м&apos;яч</span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -329,15 +351,15 @@ export function ControlDock({
 
         {/* Main Dock Row */}
         {!dockCollapsed && (
-          <div className="pointer-events-auto hud-surface rounded-xl p-1 md:p-1.5 shadow-xl flex items-center gap-1 overflow-x-auto max-w-[132px] sm:max-w-[calc(100vw-250px)] md:max-w-[calc(100vw-260px)]">
+          <div className="pointer-events-auto hud-surface rounded-xl p-1 md:p-1.5 shadow-xl flex items-center gap-1 overflow-x-auto md:overflow-visible md:flex-wrap md:justify-center max-w-[132px] sm:max-w-[calc(100vw-240px)] md:max-w-[calc(100vw-236px)]">
             {/* Desktop Teleport Strip */}
-            <div className="hidden md:flex items-center gap-0.5 pr-1.5 border-r border-slate-700/60">
+            <div className="hidden md:flex flex-wrap items-center justify-center gap-0.5 pr-1.5 border-r border-slate-700/60">
               {TELEPORT_LIST.map((tp) => (
                 <button
                   key={tp.id}
                   type="button"
                   onClick={() => handleTeleport(tp.id)}
-                  className={`px-2 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition ${
+                  className={`px-1.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition ${
                     activeTeleport === tp.id
                       ? 'bg-sky-500/25 text-sky-200 border border-sky-400/40'
                       : 'text-slate-300 hover:bg-slate-800 hover:text-white border border-transparent'
@@ -353,14 +375,38 @@ export function ControlDock({
               <button
                 type="button"
                 onClick={onJump}
-                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-400/30 text-xs font-semibold whitespace-nowrap shrink-0 transition"
+                className="px-2 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-400/30 text-xs font-semibold whitespace-nowrap shrink-0 transition"
               >
                 Стрибок
               </button>
               <button
                 type="button"
+                aria-pressed={manualStance === 'kneel_crawl'}
+                onClick={() => onToggleCrawlStance('kneel_crawl')}
+                className={`px-2 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                  manualStance === 'kneel_crawl'
+                    ? 'bg-cyan-500/30 text-cyan-100 border-cyan-400/50'
+                    : 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border-cyan-400/30'
+                }`}
+              >
+                Коліна (C)
+              </button>
+              <button
+                type="button"
+                aria-pressed={manualStance === 'prone_crawl'}
+                onClick={() => onToggleCrawlStance('prone_crawl')}
+                className={`px-2 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                  manualStance === 'prone_crawl'
+                    ? 'bg-amber-500/30 text-amber-100 border-amber-400/50'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-400/30'
+                }`}
+              >
+                Живіт (X)
+              </button>
+              <button
+                type="button"
                 onClick={onToggleRagdoll}
-                className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                className={`px-2 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition ${
                   ragdollActive
                     ? 'bg-rose-500/30 text-rose-100 border-rose-400/50'
                     : 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-400/30'
@@ -371,7 +417,7 @@ export function ControlDock({
               <button
                 type="button"
                 onClick={onThrowBall}
-                className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-400/30 text-xs font-semibold whitespace-nowrap shrink-0 transition"
+                className="px-2 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-400/30 text-xs font-semibold whitespace-nowrap shrink-0 transition"
               >
                 М&apos;яч (F)
               </button>
@@ -383,7 +429,7 @@ export function ControlDock({
                 type="button"
                 onClick={() => setSettingsOpen((o) => !o)}
                 aria-expanded={settingsOpen}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition ${
+                className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition ${
                   settingsOpen
                     ? 'bg-sky-500/25 text-sky-200 border border-sky-400/40'
                     : 'text-slate-200 hover:bg-slate-800 border border-transparent'

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { OBBCollider, TeleportId } from '../types';
 import type { CollisionWorld } from './CollisionWorld';
+import { VerletRope } from './VerletRope';
+import { RopeMesh } from './RopeMesh';
 
 export interface DynamicCrate {
   pos: THREE.Vector3;
@@ -34,6 +36,8 @@ export const ARENA_TELEPORTS: Record<TeleportId, ArenaTeleport> = {
   bumps: { x: -0.8, y: 0.02, z: 2.2, yaw: 0 },
   beam: { x: 7.4, y: 0.72, z: 3.4, yaw: 0 },
   parkour: { x: 11.5, y: 0.02, z: -2.0, yaw: 0 },
+  climb: { x: 0, y: 0.02, z: 12.2, yaw: 0 },
+  rope: { x: 13.5, y: 0.02, z: -6.2, yaw: Math.PI },
   squeeze: { x: 12, y: 0.02, z: 10.0, yaw: 0 },
   ceiling: { x: -12, y: 0.02, z: 2.0, yaw: 0 },
 };
@@ -110,6 +114,8 @@ export class ArenaBuilder {
   public balls: DynamicBall[] = [];
   public sweeperGroup: THREE.Group;
   public sweeperAngle = 0;
+  public rope: VerletRope;
+  public ropeMesh: RopeMesh;
 
   private scene: THREE.Scene;
   private world: CollisionWorld;
@@ -259,9 +265,10 @@ export class ArenaBuilder {
     // Tall 2.5m wall adjacent to parkour lane for hand-bracing & push-off
     this.addObstacle(14.0, 1.25, 2.0, 0.7, 2.5, 10.0, wallMat, 0, 0, 0, 'stone', 0.88);
 
-    // Progressive overhead clearance test: walk along +Z, from tall to low.
-    for (let i = 0; i < 3; i++) {
-      const clearance = [1.72, 1.52, 1.30][i];
+    // Progressive overhead clearance test: walk along +Z, from crouch (1.72..1.30m) down into kneel crawl (1.02..0.84m) and prone belly crawl (0.62..0.48m).
+    const clearances = [1.72, 1.52, 1.30, 1.02, 0.84, 0.62, 0.48];
+    for (let i = 0; i < clearances.length; i++) {
+      const clearance = clearances[i];
       const z = 4.4 + i * 2.2;
       this.addObstacle(-12, clearance + 0.12, z, 2.6, 0.24, 2.2, woodMat, 0, 0, 0, 'wood', 0.9);
       this.addObstacle(-13.2, clearance * 0.5, z, 0.20, clearance, 0.25, wallMat);
@@ -271,6 +278,34 @@ export class ArenaBuilder {
     // Narrow gap test: two facing walls, 0.66 m clear width, open at both ends.
     this.addObstacle(11.47, 1.1, 14.0, 0.40, 2.2, 5.0, wallMat, 0, 0, 0, 'stone', 0.9);
     this.addObstacle(12.53, 1.1, 14.0, 0.40, 2.2, 5.0, wallMat, 0, 0, 0, 'stone', 0.9);
+
+    // 6c. Vertical Climbing Wall (3.0m tall) with top platform & visual grip holds (x = 0, z = 15.0)
+    const climbWallMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.78, metalness: 0.12 });
+    const climbHoldA = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.42, metalness: 0.18 });
+    const climbHoldB = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.44, metalness: 0.16 });
+    this.materials.push(climbWallMat, climbHoldA, climbHoldB);
+
+    this.addObstacle(0, 1.5, 15.0, 3.6, 3.0, 2.6, climbWallMat, 0, 0, 0, 'stone', 0.94);
+    // Accent top ledge lip visual strip (non-colliding so top mantle surface stays clean)
+    const lipGeo = new THREE.BoxGeometry(3.62, 0.06, 0.10);
+    this.geometries.push(lipGeo);
+    const lipMesh = new THREE.Mesh(lipGeo, climbHoldA);
+    lipMesh.position.set(0, 2.98, 13.72);
+    this.scene.add(lipMesh);
+
+    // Visual climbing holds across the front face (z = 13.70, strictly decorative meshes)
+    const holdGeo = new THREE.BoxGeometry(0.18, 0.07, 0.03);
+    this.geometries.push(holdGeo);
+    for (let row = 0; row < 6; row++) {
+      const hy = 0.48 + row * 0.42;
+      for (let col = -1; col <= 1; col++) {
+        const hx = col * 0.72 + (row % 2 === 0 ? -0.16 : 0.16);
+        const hold = new THREE.Mesh(holdGeo, (row + col) % 2 === 0 ? climbHoldA : climbHoldB);
+        hold.position.set(hx, hy, 13.69);
+        hold.castShadow = true;
+        this.scene.add(hold);
+      }
+    }
 
     // 7. Landmark Tall Pylons in outer perimeter for depth perception & outdoor vista framing
     const pylonMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.75, metalness: 0.25 });
@@ -330,6 +365,61 @@ export class ArenaBuilder {
 
     this.sweeperGroup.visible = false;
     this.scene.add(this.sweeperGroup);
+
+    // 10. Verlet Rope Gantry & Elevated Swing-Target Deck (x = 13.5, z = -9.0)
+    const gantrySteelMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.56, metalness: 0.48 });
+    const gantryFlangeMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.34, metalness: 0.68 });
+    const gantryFootingMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.88, metalness: 0.06 });
+    const pulleyMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.28, metalness: 0.72 });
+    this.materials.push(gantrySteelMat, gantryFlangeMat, gantryFootingMat, pulleyMat);
+
+    // Concrete footings & steel columns (wide 6.5m swing corridor between x=10.1 and x=16.9)
+    for (const side of [-1, 1] as const) {
+      const px = 13.5 + side * 3.4;
+      this.addObstacle(px, 0.18, -9.0, 0.76, 0.36, 0.92, gantryFootingMat, 0, 0, 0, 'stone', 0.9);
+      this.addObstacle(px, 2.85, -9.0, 0.28, 5.4, 0.28, gantrySteelMat, 0, 0, 0, 'stone', 0.85);
+      // Angled corner gusset brace (decorative structural steel)
+      const brace = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.16, 1.35, 0.16)), gantryFlangeMat);
+      brace.position.set(px - side * 0.45, 5.05, -9.0);
+      brace.rotation.z = side * Math.PI * 0.25;
+      brace.castShadow = true;
+      this.scene.add(brace);
+    }
+
+    // Overhead crossbeam & top flange
+    this.addObstacle(13.5, 5.64, -9.0, 7.4, 0.28, 0.34, gantrySteelMat, 0, 0, 0, 'stone', 0.85);
+    const beamCap = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(7.5, 0.06, 0.42)), gantryFlangeMat);
+    beamCap.position.set(13.5, 5.81, -9.0);
+    beamCap.castShadow = true;
+    this.scene.add(beamCap);
+
+    // Central anodized pulley shackle & pin at rope anchor (13.5, 5.42, -9.0)
+    const shackleMount = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.24, 0.16, 0.28)), gantryFlangeMat);
+    shackleMount.position.set(13.5, 5.46, -9.0);
+    shackleMount.castShadow = true;
+    const pulleyWheel = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.11, 0.11, 0.08, 16)), pulleyMat);
+    pulleyWheel.rotation.z = Math.PI * 0.5;
+    pulleyWheel.position.set(13.5, 5.38, -9.0);
+    pulleyWheel.castShadow = true;
+    this.scene.add(shackleMount, pulleyWheel);
+
+    // Elevated Swing-Landing / Launch Deck at z = -13.1 (top y = 1.44m, lip at z = -11.7) with rear access ramp
+    this.addObstacle(13.5, 0.72, -13.1, 3.4, 1.44, 2.8, woodMat, 0, 0, 0, 'wood', 0.92);
+    const deckLip = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(3.42, 0.05, 0.09)), climbHoldB);
+    deckLip.position.set(13.5, 1.445, -11.73);
+    this.scene.add(deckLip);
+    // Gentle rear ramp from floor up to deck (z = -14.5..-19.3) so character can climb back up to leap onto rope
+    this.addObstacle(13.5, 0.60, -16.8, 2.8, 0.24, 5.0, rampMat, 0.27, 0, 0, 'ramp', 0.92);
+
+    // Ground launch pad marker directly in front of rope spawn (visual cue)
+    const padMarker = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(1.6, 0.02, 1.6)), stairEdgeMat);
+    padMarker.position.set(13.5, 0.012, -6.2);
+    padMarker.receiveShadow = true;
+    this.scene.add(padMarker);
+
+    // Verlet Rope instance & braided procedural mesh
+    this.rope = new VerletRope(new THREE.Vector3(13.5, 5.38, -9.0), 4.92, 27, 0.036);
+    this.ropeMesh = new RopeMesh(this.scene, this.rope, maxAnisotropy);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -430,6 +520,7 @@ export class ArenaBuilder {
   }
 
   public dispose(): void {
+    this.ropeMesh.dispose();
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
     for (const t of this.textures) t.dispose();

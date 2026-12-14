@@ -30,6 +30,7 @@ export default function App() {
     fps: 60,
     ragdollActive: false,
     sweeperEnabled: false,
+    manualStance: 'auto',
   });
 
   useEffect(() => {
@@ -67,6 +68,10 @@ export default function App() {
     engineRef.current?.triggerJump();
   }, []);
 
+  const handleToggleCrawlStance = useCallback((stance: 'kneel_crawl' | 'prone_crawl') => {
+    engineRef.current?.toggleCrawlStance(stance);
+  }, []);
+
   const handleToggleRagdoll = useCallback(() => {
     engineRef.current?.toggleRagdoll();
   }, []);
@@ -82,6 +87,7 @@ export default function App() {
   return (
     <main
       data-state={telemetry.state}
+      data-stance={telemetry.manualStance ?? 'auto'}
       data-ragdoll={telemetry.ragdollActive ? 'true' : 'false'}
       className="relative w-full h-full overflow-hidden bg-[#090d16]"
     >
@@ -95,9 +101,11 @@ export default function App() {
       <ControlDock
         params={params}
         ragdollActive={telemetry.ragdollActive}
+        manualStance={telemetry.manualStance ?? 'auto'}
         onUpdateParams={handleUpdateParams}
         onTeleport={handleTeleport}
         onJump={handleJump}
+        onToggleCrawlStance={handleToggleCrawlStance}
         onToggleRagdoll={handleToggleRagdoll}
         onThrowBall={handleThrowBall}
         onResetProps={handleResetProps}

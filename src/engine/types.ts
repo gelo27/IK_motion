@@ -8,7 +8,12 @@ export type CharacterLocomotionState =
   | 'descend'
   | 'slope'
   | 'squeeze'
+  | 'crawl_knees'
+  | 'crawl_prone'
   | 'climb'
+  | 'rope_climb'
+  | 'rope_descend'
+  | 'rope_swing'
   | 'airborne'
   | 'ragdoll'
   | 'getup';
@@ -25,6 +30,8 @@ export type TeleportId =
   | 'bumps'
   | 'beam'
   | 'parkour'
+  | 'climb'
+  | 'rope'
   | 'ceiling'
   | 'squeeze';
 
@@ -57,6 +64,7 @@ export interface HudTelemetry {
   fps: number;
   ragdollActive: boolean;
   sweeperEnabled: boolean;
+  manualStance?: 'auto' | 'kneel_crawl' | 'prone_crawl';
 }
 
 export interface OBBCollider {

@@ -303,10 +303,42 @@ export class HumanoidRig {
     this.lHandGroup.scale.setScalar(h);
     this.rHandGroup.scale.setScalar(h);
 
-    // Spine, pelvis & neck
-    this.orientBetween(this.spineMesh, pelvis, chest, ragdoll.facingYaw + gait.shoulderTwist * 0.5);
-    this.pelvisMesh.position.copy(pelvis);
-    this.pelvisMesh.rotation.set(0, ragdoll.facingYaw + gait.pelvisTwist, gait.pelvicList * 1.4);
+    // Spine, pelvis & neck (orthonormal basis prevents horizontal torso roll/twist)
+    const pelvisYaw = ragdoll.facingYaw + gait.pelvisTwist;
+    const spineYaw = ragdoll.facingYaw + gait.shoulderTwist * 0.5;
+    _fallY.subVectors(chest, pelvis);
+    if (_fallY.lengthSq() > 1e-6) {
+      _fallY.normalize();
+      _fallX.set(Math.cos(spineYaw), 0, -Math.sin(spineYaw));
+      _fallX.addScaledVector(_fallY, -_fallX.dot(_fallY));
+      if (_fallX.lengthSq() > 1e-6) {
+        _fallX.normalize();
+        _fallZ.crossVectors(_fallX, _fallY).normalize();
+        _fallBasis.makeBasis(_fallX, _fallY, _fallZ);
+        this.spineMesh.position.copy(pelvis).add(chest).multiplyScalar(0.5);
+        this.spineMesh.quaternion.setFromRotationMatrix(_fallBasis);
+      } else {
+        this.orientBetween(this.spineMesh, pelvis, chest, spineYaw);
+      }
+      this.pelvisMesh.position.copy(pelvis);
+      _fallX.set(Math.cos(pelvisYaw), 0, -Math.sin(pelvisYaw));
+      _fallX.addScaledVector(_fallY, -_fallX.dot(_fallY));
+      if (_fallX.lengthSq() > 1e-6) {
+        _fallX.normalize();
+        _fallZ.crossVectors(_fallX, _fallY).normalize();
+        _fallBasis.makeBasis(_fallX, _fallY, _fallZ);
+        this.pelvisMesh.quaternion.setFromRotationMatrix(_fallBasis);
+        if (Math.abs(gait.pelvicList) > 1e-5) {
+          this.pelvisMesh.rotateZ(gait.pelvicList * 1.4);
+        }
+      } else {
+        this.pelvisMesh.rotation.set(0, pelvisYaw, gait.pelvicList * 1.4);
+      }
+    } else {
+      this.orientBetween(this.spineMesh, pelvis, chest, spineYaw);
+      this.pelvisMesh.position.copy(pelvis);
+      this.pelvisMesh.rotation.set(0, pelvisYaw, gait.pelvicList * 1.4);
+    }
 
     this.orientBetween(this.neckMesh, chest, head);
 
@@ -320,7 +352,9 @@ export class HumanoidRig {
       const desiredYaw = speed > 0.25 ? Math.atan2(ragdoll.pelvis.vel.x, ragdoll.pelvis.vel.z) : ragdoll.facingYaw;
       const relative = Math.atan2(Math.sin(desiredYaw - ragdoll.facingYaw), Math.cos(desiredYaw - ragdoll.facingYaw));
       const targetYaw = ragdoll.facingYaw + THREE.MathUtils.clamp(relative, -0.65, 0.65);
-      const targetPitch = THREE.MathUtils.clamp(ragdoll.pelvis.vel.y * 0.025, -0.22, 0.22);
+      const targetPitch = gait.wallClimb.active
+        ? (gait.wallClimb.targetPelvisVel.y < -0.1 ? -0.15 : 0.24)
+        : THREE.MathUtils.clamp(ragdoll.pelvis.vel.y * 0.025, -0.22, 0.22);
       if (!this.gazeInitialized || dt === 0) { this.gazeYaw = targetYaw; this.gazePitch = targetPitch; }
       this.gazeInitialized = true;
       const blend = 1 - Math.exp(-12 * dt);
@@ -340,10 +374,17 @@ export class HumanoidRig {
       this.headGroup.rotateZ(this.secondaryRoll);
     } else { this.secondaryRoll = 0; this.secondaryVelocity = 0; }
 
-    // Crouch takes precedence over horizon-stabilized gaze.
-    if (gait.crouchDepth > 0.005 && !ragdoll.ragdollMode) {
-      const bend = THREE.MathUtils.clamp(gait.crouchDepth / 0.6, 0, 1);
-      this.headGroup.rotateX(bend * 0.65);
+    // Crouch takes precedence over horizon-stabilized gaze; crawling pitches head smoothly forward.
+    const crawlBlend = gait.frameOutput.crawlBlend ?? 0;
+    if (!ragdoll.ragdollMode) {
+      if (crawlBlend > 0.05) {
+        const crouchBend = THREE.MathUtils.clamp(gait.crouchDepth / 0.6, 0, 1) * 0.65;
+        const headPitch = THREE.MathUtils.lerp(crouchBend, gait.frameOutput.headPitch ?? 0, crawlBlend);
+        this.headGroup.rotateX(headPitch);
+      } else if (gait.crouchDepth > 0.005) {
+        const bend = THREE.MathUtils.clamp(gait.crouchDepth / 0.6, 0, 1);
+        this.headGroup.rotateX(bend * 0.65);
+      }
     }
 
     if (ragdoll.ragdollMode) {
@@ -397,9 +438,10 @@ export class HumanoidRig {
       a.fwd
     );
 
-    // Keep the heel/toe contact fixed while the boot rolls around it.
-    this.orientFoot(this.lFootGroup, lFoot, gait.left, ragdoll.facingYaw, ragdoll.grounded && !ragdoll.ragdollMode && !gait.mantle.active);
-    this.orientFoot(this.rFootGroup, rFoot, gait.right, ragdoll.facingYaw, ragdoll.grounded && !ragdoll.ragdollMode && !gait.mantle.active);
+    // Keep the heel/toe contact fixed while the boot rolls around it (disabled while crawling).
+    const flatFootGrounded = ragdoll.grounded && !ragdoll.ragdollMode && !gait.mantle.active && !gait.wallClimb.active && !out.ropeActive && crawlBlend < 0.35;
+    this.orientFoot(this.lFootGroup, lFoot, gait.left, ragdoll.facingYaw, flatFootGrounded);
+    this.orientFoot(this.rFootGroup, rFoot, gait.right, ragdoll.facingYaw, flatFootGrounded);
 
     if (ragdoll.ragdollMode) {
       // Boots follow the shin in passive ragdoll, not the last gait pose.
@@ -409,10 +451,12 @@ export class HumanoidRig {
       this.rFootGroup.quaternion.setFromUnitVectors(_up, _fallY);
     }
 
-    // Ground Contact Shadow Disc
+    // Ground Contact Shadow Disc (shifts forward under horizontal torso while crawling)
     const heightAboveFloor = Math.max(0, pelvis.y - ragdoll.groundY - 0.85);
-    const shadowScale = Math.max(0.45, 1.0 - heightAboveFloor * 0.25);
-    this.contactShadow.position.set(pelvis.x, ragdoll.groundY + 0.016, pelvis.z);
+    const shadowScale = Math.max(0.45, 1.0 - heightAboveFloor * 0.25) * (1 + 0.25 * crawlBlend);
+    const shadowX = THREE.MathUtils.lerp(pelvis.x, chest.x, 0.45 * crawlBlend);
+    const shadowZ = THREE.MathUtils.lerp(pelvis.z, chest.z, 0.45 * crawlBlend);
+    this.contactShadow.position.set(shadowX, ragdoll.groundY + 0.016, shadowZ);
     this.contactShadow.scale.setScalar(shadowScale);
     (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(0.18, 0.65 - heightAboveFloor * 0.22);
 

@@ -97,6 +97,10 @@ export class RagdollPhysics {
     this.rHand,
   ];
 
+  private climbMode = false;
+  private ropeMode = false;
+  private crawlFactor = 0;
+  private proneFactor = 0;
   private mantleLegContacts = false;
   private readonly traversalHands = [new THREE.Vector3(),new THREE.Vector3()];
   private readonly traversalHandNormals = [new THREE.Vector3(),new THREE.Vector3()];
@@ -520,6 +524,10 @@ export class RagdollPhysics {
 
   public resetAt(x: number, y: number, z: number, yaw = 0): void {
     this.ragdollMode = false;
+    this.climbMode = false;
+    this.ropeMode = false;
+    this.crawlFactor = 0;
+    this.proneFactor = 0;
     this.traversalHandActive.fill(false);
     this.mantleLegContacts = false;
     this.getUpBlend = 1.0;
@@ -628,18 +636,22 @@ export class RagdollPhysics {
     leftPlanted = false,
     rightPlanted = false
   ): void {
+    this.climbMode = !!gaitOut.climbActive;
+    this.ropeMode = !!gaitOut.ropeActive;
+    this.crawlFactor = gaitOut.crawlBlend ?? 0;
+    this.proneFactor = gaitOut.proneBlend ?? 0;
     this.mantleLegContacts = gaitOut.mantleActive && !!gaitOut.mantleLegTransfer;
-    const traversal=gaitOut.mantleActive||gaitOut.locomotionState==='squeeze';
-    this.traversalHandActive[0]=traversal&&gaitOut.lHandContactActive;
-    this.traversalHandActive[1]=traversal&&gaitOut.rHandContactActive;
+    const traversal = gaitOut.mantleActive || gaitOut.climbActive || gaitOut.ropeActive || gaitOut.locomotionState === 'squeeze';
+    this.traversalHandActive[0] = traversal && (gaitOut.lHandContactActive || !!gaitOut.ropeActive);
+    this.traversalHandActive[1] = traversal && (gaitOut.rHandContactActive || !!gaitOut.ropeActive);
     this.traversalHands[0].copy(gaitOut.lHandTarget);
     this.traversalHands[1].copy(gaitOut.rHandTarget);
     this.traversalHandNormals[0].copy(gaitOut.lHandPalmNormal);
     this.traversalHandNormals[1].copy(gaitOut.rHandPalmNormal);
     const stiff = stiffness * (0.32 + 0.68 * this.getUpBlend) * (0.20 + 0.80 * this.muscleTone);
 
-    // Gravity compensation when grounded so PD springs track target heights accurately
-    if (this.grounded) {
+    // Gravity compensation when grounded or climbing/hanging on rope so PD springs track target heights accurately
+    if (this.grounded || gaitOut.climbActive || gaitOut.mantleActive || gaitOut.ropeActive) {
       for (let i = 0; i < this.allNodes.length; i++) {
         this.allNodes[i].vel.y += gravity * dt * Math.min(1.0, stiff);
       }
@@ -655,6 +667,18 @@ export class RagdollPhysics {
         28,
         dt
       );
+    } else if (gaitOut.climbActive || gaitOut.ropeActive) {
+      const kp = gaitOut.ropeActive ? 540 * stiff : 420 * stiff;
+      const kd = gaitOut.ropeActive ? 32 : 28;
+      applySpringForce(
+        this.pelvis.pos,
+        this.pelvis.vel,
+        gaitOut.climbTargetPelvis,
+        gaitOut.climbTargetVel,
+        kp,
+        kd,
+        dt
+      );
     } else {
       let accel = this.grounded ? 15.5 * stiff : 4.6 * stiff * (1 - 0.72 * this.airFlailIntensity);
       if (this.hitStun > 0) accel *= 0.18;
@@ -664,8 +688,8 @@ export class RagdollPhysics {
       this.pelvis.vel.z += (desiredVz - this.pelvis.vel.z) * blend;
 
       // Capture-point feedback: balance against the actual support segment, not
-      // the pelvis alone. Restrict to near-idle so commanded locomotion is not opposed.
-      if (this.grounded && this.hitStun <= 0 && this.getUpBlend > 0.9 &&
+      // the pelvis alone. Restrict to near-idle upright stance so crawling on all fours is not opposed.
+      if (this.grounded && this.crawlFactor < 0.2 && this.hitStun <= 0 && this.getUpBlend > 0.9 &&
           this.slipOffTimer <= 0 && this.landingTier === 0 &&
           (leftPlanted || rightPlanted) && Math.hypot(desiredVx, desiredVz) < 0.35) {
         _centerMass.set(0, 0, 0);
@@ -718,22 +742,23 @@ export class RagdollPhysics {
     _torsoVel.set(this.pelvis.vel.x, this.pelvis.vel.y, this.pelvis.vel.z);
 
     _chestTarget.copy(this.pelvis.pos).add(gaitOut.chestOffset);
-    applySpringForce(this.chest.pos, this.chest.vel, _chestTarget, _torsoVel, 390 * stiff * postureGain, 28 * postureGain, dt);
+    const chestStiff = gaitOut.ropeActive ? 480 : 390;
+    applySpringForce(this.chest.pos, this.chest.vel, _chestTarget, _torsoVel, chestStiff * stiff * postureGain, 28 * postureGain, dt);
 
     _headTarget.copy(this.chest.pos).add(gaitOut.headOffset);
     applySpringForce(this.head.pos, this.head.vel, _headTarget, _torsoVel, 330 * stiff * postureGain, 24 * postureGain, dt);
 
     // Feet & Knees PD tracking with target velocity feedforward
-    const legGain = gaitOut.mantleActive ? 1.15 : 1.0;
+    const legGain = gaitOut.mantleActive || gaitOut.climbActive ? 1.15 : 1.0 + 0.15 * this.crawlFactor;
     applySpringForce(this.lFoot.pos, this.lFoot.vel, lFootTarget, lFootVel, 480 * stiff * legGain, 32, dt);
     applySpringForce(this.lKnee.pos, this.lKnee.vel, lKneeTarget, lKneeVel, 370 * stiff * legGain, 26, dt);
     applySpringForce(this.rFoot.pos, this.rFoot.vel, rFootTarget, rFootVel, 480 * stiff * legGain, 32, dt);
     applySpringForce(this.rKnee.pos, this.rKnee.vel, rKneeTarget, rKneeVel, 370 * stiff * legGain, 26, dt);
 
-    // Arms (stronger stiffness when bearing weight on a climb ledge or wall-bracing)
-    const lArmStiff = gaitOut.mantleActive || gaitOut.lHandContactActive ? 1.65 : 1.0;
-    const rArmStiff = gaitOut.mantleActive || gaitOut.rHandContactActive ? 1.65 : 1.0;
-    const armVelRef = gaitOut.mantleActive ? _v1.set(0, 0, 0) : _torsoVel;
+    // Arms (stronger stiffness when bearing weight on a climb wall/ledge, rope, floor crawl, or wall-bracing)
+    const lArmStiff = gaitOut.mantleActive || gaitOut.climbActive || gaitOut.ropeActive || gaitOut.lHandContactActive ? 1.65 : 1.0 + 0.25 * this.crawlFactor;
+    const rArmStiff = gaitOut.mantleActive || gaitOut.climbActive || gaitOut.ropeActive || gaitOut.rHandContactActive ? 1.65 : 1.0 + 0.25 * this.crawlFactor;
+    const armVelRef = gaitOut.mantleActive || gaitOut.climbActive ? _v1.set(0, 0, 0) : _torsoVel;
 
     applySpringForce(this.lElbow.pos, this.lElbow.vel, gaitOut.lElbowTarget, armVelRef, 235 * stiff * postureGain * lArmStiff, 19 * postureGain, dt);
     applySpringForce(this.lHand.pos, this.lHand.vel, gaitOut.lHandTarget, armVelRef, 220 * stiff * postureGain * lArmStiff, 18 * postureGain, dt);
@@ -791,10 +816,34 @@ export class RagdollPhysics {
       this.solveDistance(this.rElbow, this.rHand, this.anthropometry.forearmLen, 0.92);
 
       // Anatomical hinge / cone constraints (prevent backward knee bending & extreme spine inversion)
-      this.constrainKneeHinge(anchors.lHip, this.lKnee, this.lFoot, anchors.fwd);
-      this.constrainKneeHinge(anchors.rHip, this.rKnee, this.rFoot, anchors.fwd);
-      this.constrainElbowHinge(anchors.lShoulder, this.lElbow, this.lHand, anchors.fwd);
-      this.constrainElbowHinge(anchors.rShoulder, this.rElbow, this.rHand, anchors.fwd);
+      if (this.climbMode && !this.ragdollMode) {
+        _v2.copy(anchors.fwd).multiplyScalar(0.80).addScaledVector(anchors.right, -0.48).normalize();
+        this.constrainKneeHinge(anchors.lHip, this.lKnee, this.lFoot, _v2);
+        _v2.copy(anchors.fwd).multiplyScalar(0.80).addScaledVector(anchors.right, 0.48).normalize();
+        this.constrainKneeHinge(anchors.rHip, this.rKnee, this.rFoot, _v2);
+      } else if (this.proneFactor > 0.2 && !this.ragdollMode) {
+        _v2
+          .copy(anchors.fwd)
+          .multiplyScalar(1 - this.proneFactor * 0.72)
+          .addScaledVector(anchors.right, -this.proneFactor * 0.92)
+          .addScaledVector(_upAxis, this.proneFactor * 0.10)
+          .normalize();
+        this.constrainKneeHinge(anchors.lHip, this.lKnee, this.lFoot, _v2);
+        _v2
+          .copy(anchors.fwd)
+          .multiplyScalar(1 - this.proneFactor * 0.72)
+          .addScaledVector(anchors.right, this.proneFactor * 0.92)
+          .addScaledVector(_upAxis, this.proneFactor * 0.10)
+          .normalize();
+        this.constrainKneeHinge(anchors.rHip, this.rKnee, this.rFoot, _v2);
+      } else {
+        this.constrainKneeHinge(anchors.lHip, this.lKnee, this.lFoot, anchors.fwd);
+        this.constrainKneeHinge(anchors.rHip, this.rKnee, this.rFoot, anchors.fwd);
+      }
+      if (!this.ropeMode) {
+        this.constrainElbowHinge(anchors.lShoulder, this.lElbow, this.lHand, anchors.fwd);
+        this.constrainElbowHinge(anchors.rShoulder, this.rElbow, this.rHand, anchors.fwd);
+      }
       if (this.ragdollMode) {
         this.constrainSpineCone(this.pelvis, this.chest, this.head);
       }
@@ -820,8 +869,9 @@ export class RagdollPhysics {
       this.pushOutOfSegment(this.rElbow, this.pelvis.pos, this.chest.pos, 0.175);
       this.pushOutOfSegment(this.rHand, this.pelvis.pos, this.chest.pos, 0.175);
 
-      this.separateNodes(this.head, this.lHand, 0.22);
-      this.separateNodes(this.head, this.rHand, 0.22);
+      const headHandSep = this.ropeMode ? 0.16 : this.crawlFactor > 0.3 ? 0.20 : 0.22;
+      this.separateNodes(this.head, this.lHand, headHandSep);
+      this.separateNodes(this.head, this.rHand, headHandSep);
       this.separateNodes(this.lKnee, this.rKnee, 0.22);
       this.separateNodes(this.lFoot, this.rFoot, 0.20);
       this.separateSegmentMid(anchors.lHip, this.lKnee, anchors.rHip, this.rKnee, 0.19);
@@ -868,16 +918,28 @@ export class RagdollPhysics {
         const hand=i===0?this.lHand:this.rHand, elbow=i===0?this.lElbow:this.rElbow;
         const shoulder=i===0?a.lShoulder:a.rShoulder;
         const goal=this.traversalHands[i], normal=this.traversalHandNormals[i];
-        this.traversalPole.copy(normal).addScaledVector(a.right,i===0?-0.35:0.35);
-        this.traversalPole.y-=0.8;
+        if (this.ropeMode) {
+          this.traversalPole
+            .copy(a.fwd).multiplyScalar(0.32)
+            .addScaledVector(a.right, i === 0 ? -0.76 : 0.76)
+            .addScaledVector(_upAxis, -0.56)
+            .normalize();
+        } else {
+          this.traversalPole
+            .copy(normal)
+            .multiplyScalar(this.climbMode ? 0.46 : 1.0)
+            .addScaledVector(a.right, i === 0 ? (this.climbMode ? -0.34 : -0.35) : (this.climbMode ? 0.34 : 0.35));
+          this.traversalPole.y -= this.climbMode ? 0.82 : 0.8;
+        }
         solveTwoBoneIK(shoulder,goal,this.traversalPole,this.anthropometry.upperArmLen,this.anthropometry.forearmLen,
           this.traversalElbow,this.traversalPalm,0.999,ELBOW_LIMITS);
-        if(this.traversalPalm.distanceToSquared(goal)>0.0025) continue;
+        const maxHandErrSq = this.ropeMode ? 0.025 : 0.0025;
+        if(this.traversalPalm.distanceToSquared(goal)>maxHandErrSq) continue;
         world.resolveSphere(this.traversalElbow,null,elbow.r,0,0);
         world.resolveSphere(this.traversalPalm,null,hand.r,0,0);
-        if(this.traversalPalm.distanceToSquared(goal)>0.0025) continue;
+        if(this.traversalPalm.distanceToSquared(goal)>maxHandErrSq) continue;
         elbow.pos.lerp(this.traversalElbow,0.85);
-        hand.pos.copy(this.traversalPalm);
+        hand.pos.lerp(this.traversalPalm,this.ropeMode ? 0.92 : 1.0);
       }
     }
 

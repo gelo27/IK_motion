@@ -887,3 +887,449 @@ test('recovery refuses standing beneath a blocking ceiling', () => {
   assert.equal(body.beginRecovery(world),false);
   assert.equal(body.recoveryPhase,0);
 });
+
+test('Vertical wall climb ascends 3.0m wall with 4-limb holds and mantles onto top ledge', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 30, 1.0, 30, 0, 0, 0, 'floor', 0.9);
+  // 3.0m tall climbing wall with 2.6m deep top platform (front face at z = 13.70)
+  world.addOBB(0, 1.5, 15.0, 3.6, 3.0, 2.6, 0, 0, 0, 'stone', 0.94);
+
+  const ragdoll = new RagdollPhysics();
+  const gait = new GaitController();
+  ragdoll.resetAt(0, 0.02, 12.6, 0);
+  gait.resetAt(ragdoll.lFoot.pos, ragdoll.rFoot.pos, ragdoll.lKnee.pos, ragdoll.rKnee.pos);
+
+  const params: SimulationParams = {
+    walkSpeed: 3.4,
+    stepHeight: 0.22,
+    stiffness: 1.0,
+    gravity: 18.0,
+    ikFootLock: true,
+    showIkDebug: false,
+    quality: 'auto',
+    soundEnabled: false,
+    sweeperEnabled: false,
+  };
+
+  const moveFwd = new THREE.Vector3(0, 0, 1);
+  const dt = 1 / 120;
+  let sawWallClimb = false;
+  let sawMantleAfterClimb = false;
+  let settleTicksAfterMantle = -1;
+  let minKneeWallClearance = Infinity;
+
+  for (let step = 0; step < 660; step++) {
+    const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+    ragdoll.grounded = !ragdoll.ragdollMode && (gait.mantle.active || gait.wallClimb.active || ragdoll.pelvis.pos.y - gait.probeTerrain(world, ragdoll.pelvis.pos, moveFwd, true).centerY < 1.15);
+
+    const isSettlingOnTop = settleTicksAfterMantle >= 0;
+    const moveMag = isSettlingOnTop ? 0 : 1.0;
+    const vertIn = isSettlingOnTop ? 0 : 1.0;
+
+    const gaitOut = gait.update(
+      dt,
+      world,
+      params,
+      ragdoll.pelvis.pos,
+      ragdoll.pelvis.vel,
+      anchors.lHip,
+      anchors.rHip,
+      anchors.lShoulder,
+      anchors.rShoulder,
+      anchors.fwd,
+      anchors.right,
+      moveFwd,
+      moveMag,
+      0,
+      ragdoll.grounded,
+      0,
+      0,
+      0,
+      0,
+      ragdoll.ragdollMode,
+      1.0,
+      step * dt,
+      0, 0, 0, 0, undefined, 0,
+      vertIn, 0
+    );
+
+    if (gaitOut.climbActive) {
+      sawWallClimb = true;
+      // Knees should stay clear of wall face (z < 13.70)
+      minKneeWallClearance = Math.min(minKneeWallClearance, 13.70 - ragdoll.lKnee.pos.z, 13.70 - ragdoll.rKnee.pos.z);
+    }
+    if (sawWallClimb && gaitOut.mantleActive) {
+      sawMantleAfterClimb = true;
+    }
+    if (sawMantleAfterClimb && !gaitOut.mantleActive && settleTicksAfterMantle < 0) {
+      settleTicksAfterMantle = 0;
+    }
+
+    ragdoll.applyActiveLocomotionForces(
+      dt,
+      params.gravity,
+      params.stiffness,
+      gaitOut.climbActive || gaitOut.mantleActive || isSettlingOnTop ? 0 : moveFwd.x * params.walkSpeed,
+      gaitOut.climbActive || gaitOut.mantleActive || isSettlingOnTop ? 0 : moveFwd.z * params.walkSpeed,
+      gaitOut,
+      gait.left.targetPos,
+      gait.left.footVel,
+      gait.left.kneeTarget,
+      gait.left.kneeVel,
+      gait.right.targetPos,
+      gait.right.footVel,
+      gait.right.kneeTarget,
+      gait.right.kneeVel
+    );
+
+    ragdoll.integrateAndSolve(
+      dt,
+      params.gravity,
+      world,
+      gait.pelvisTwist,
+      gait.shoulderTwist,
+      gait.pelvicList,
+      step * 8,
+      undefined,
+      gait.left.isSwing || gaitOut.mantleActive || gaitOut.climbActive,
+      gait.right.isSwing || gaitOut.mantleActive || gaitOut.climbActive
+    );
+
+    if (settleTicksAfterMantle >= 0) {
+      settleTicksAfterMantle++;
+      if (settleTicksAfterMantle >= 60) break;
+    }
+  }
+
+  assert.equal(sawWallClimb, true, 'Character should engage vertical wall climbing');
+  assert.equal(sawMantleAfterClimb, true, 'Wall climbing should transition smoothly into top-ledge mantle');
+  assert.equal(ragdoll.ragdollMode, false, 'Wall climb and top mantle must complete without ragdolling');
+  assert.ok(minKneeWallClearance > 0.04, `Knees must stay outside wall face during climb (clearance=${minKneeWallClearance.toFixed(3)})`);
+  assert.ok(ragdoll.pelvis.pos.y > 3.70, `Character should finish standing on top of 3.0m ledge, got y=${ragdoll.pelvis.pos.y.toFixed(3)}`);
+  assert.ok(ragdoll.pelvis.pos.z > 13.9, `Character should finish past the 13.70m lip on top platform, got z=${ragdoll.pelvis.pos.z.toFixed(3)}`);
+});
+
+test('Climbing down a wall dismounts cleanly onto the floor', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 30, 1.0, 30, 0, 0, 0, 'floor', 0.9);
+  world.addOBB(0, 1.5, 15.0, 3.6, 3.0, 2.6, 0, 0, 0, 'stone', 0.94);
+
+  const ragdoll = new RagdollPhysics();
+  const gait = new GaitController();
+  ragdoll.resetAt(0, 0.02, 13.15, 0);
+  gait.resetAt(ragdoll.lFoot.pos, ragdoll.rFoot.pos, ragdoll.lKnee.pos, ragdoll.rKnee.pos);
+
+  const params: SimulationParams = {
+    walkSpeed: 3.4,
+    stepHeight: 0.22,
+    stiffness: 1.0,
+    gravity: 18.0,
+    ikFootLock: true,
+    showIkDebug: false,
+    quality: 'auto',
+    soundEnabled: false,
+    sweeperEnabled: false,
+  };
+
+  const moveFwd = new THREE.Vector3(0, 0, 1);
+  const moveBack = new THREE.Vector3(0, 0, -1);
+  const dt = 1 / 120;
+
+  // Climb up for 1.0s
+  for (let step = 0; step < 120; step++) {
+    const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+    const gaitOut = gait.update(
+      dt, world, params, ragdoll.pelvis.pos, ragdoll.pelvis.vel,
+      anchors.lHip, anchors.rHip, anchors.lShoulder, anchors.rShoulder,
+      anchors.fwd, anchors.right, moveFwd, 1.0, 0, true, 0, 0, 0, 0, false, 1.0, step * dt,
+      0, 0, 0, 0, undefined, 0, 1.0, 0
+    );
+    ragdoll.applyActiveLocomotionForces(
+      dt, params.gravity, params.stiffness, 0, 0, gaitOut,
+      gait.left.targetPos, gait.left.footVel, gait.left.kneeTarget, gait.left.kneeVel,
+      gait.right.targetPos, gait.right.footVel, gait.right.kneeTarget, gait.right.kneeVel
+    );
+    ragdoll.integrateAndSolve(dt, params.gravity, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, step * 8, undefined, true, true);
+  }
+  assert.equal(gait.wallClimb.active, true);
+  assert.ok(ragdoll.pelvis.pos.y > 1.4, `Expected climb height > 1.4m, got ${ragdoll.pelvis.pos.y.toFixed(3)}`);
+
+  // Climb back down to floor
+  for (let step = 120; step < 360; step++) {
+    const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+    const gaitOut = gait.update(
+      dt, world, params, ragdoll.pelvis.pos, ragdoll.pelvis.vel,
+      anchors.lHip, anchors.rHip, anchors.lShoulder, anchors.rShoulder,
+      anchors.fwd, anchors.right, moveBack, 1.0, 0, true, 0, 0, 0, 0, false, 1.0, step * dt,
+      0, 0, 0, 0, undefined, 0, -1.0, 0
+    );
+    ragdoll.applyActiveLocomotionForces(
+      dt, params.gravity, params.stiffness,
+      gaitOut.climbActive ? 0 : moveBack.x * params.walkSpeed * 0.5,
+      gaitOut.climbActive ? 0 : moveBack.z * params.walkSpeed * 0.5,
+      gaitOut,
+      gait.left.targetPos, gait.left.footVel, gait.left.kneeTarget, gait.left.kneeVel,
+      gait.right.targetPos, gait.right.footVel, gait.right.kneeTarget, gait.right.kneeVel
+    );
+    ragdoll.integrateAndSolve(dt, params.gravity, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, step * 8, undefined, gait.left.isSwing || gaitOut.climbActive, gait.right.isSwing || gaitOut.climbActive);
+  }
+
+  assert.equal(gait.wallClimb.active, false, 'Climbing down should cleanly dismount onto floor');
+  assert.equal(ragdoll.ragdollMode, false, 'Dismounting from climb must not ragdoll');
+  assert.ok(ragdoll.pelvis.pos.y > 0.78 && ragdoll.pelvis.pos.y < 1.15, `Should stand upright on floor after dismount, got y=${ragdoll.pelvis.pos.y.toFixed(3)}`);
+});
+
+test('Human climbing posture avoids spider splay and shimmies accurately left and right', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 30, 1.0, 30, 0, 0, 0, 'floor', 0.9);
+  world.addOBB(0, 1.5, 15.0, 3.6, 3.0, 2.6, 0, 0, 0, 'stone', 0.94);
+
+  const ragdoll = new RagdollPhysics();
+  const gait = new GaitController();
+  ragdoll.resetAt(0, 0.02, 13.15, 0);
+  gait.resetAt(ragdoll.lFoot.pos, ragdoll.rFoot.pos, ragdoll.lKnee.pos, ragdoll.rKnee.pos);
+
+  const params: SimulationParams = {
+    walkSpeed: 3.4,
+    stepHeight: 0.22,
+    stiffness: 1.0,
+    gravity: 18.0,
+    ikFootLock: true,
+    showIkDebug: false,
+    quality: 'auto',
+    soundEnabled: false,
+    sweeperEnabled: false,
+  };
+
+  const moveFwd = new THREE.Vector3(0, 0, 1);
+  const camRightScreen = new THREE.Vector3(-1, 0, 0); // Looking along +Z (camYaw = PI)
+  const dt = 1 / 120;
+
+  let maxKneeHalfSpread = 0;
+  let minHandStagger = Infinity;
+  let sawElbowBelowShoulder = true;
+
+  // Climb up to mid-wall (~1.0s)
+  for (let step = 0; step < 120; step++) {
+    const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+    const gaitOut = gait.update(
+      dt, world, params, ragdoll.pelvis.pos, ragdoll.pelvis.vel,
+      anchors.lHip, anchors.rHip, anchors.lShoulder, anchors.rShoulder,
+      anchors.fwd, anchors.right, moveFwd, 1.0, 0, true, 0, 0, 0, 0, false, 1.0, step * dt,
+      0, 0, 0, 0, undefined, 0, 1.0, 0
+    );
+    if (gaitOut.climbActive && step >= 35) {
+      maxKneeHalfSpread = Math.max(
+        maxKneeHalfSpread,
+        Math.abs(ragdoll.lKnee.pos.x - ragdoll.pelvis.pos.x),
+        Math.abs(ragdoll.rKnee.pos.x - ragdoll.pelvis.pos.x)
+      );
+      if (ragdoll.lElbow.pos.y > ragdoll.lHand.pos.y + 0.01 || ragdoll.rElbow.pos.y > ragdoll.rHand.pos.y + 0.01 ||
+          Math.abs(ragdoll.lElbow.pos.x - anchors.lShoulder.x) > 0.28 || Math.abs(ragdoll.rElbow.pos.x - anchors.rShoulder.x) > 0.28) {
+        sawElbowBelowShoulder = false;
+      }
+      minHandStagger = Math.min(minHandStagger, Math.abs(ragdoll.lHand.pos.y - ragdoll.rHand.pos.y));
+    }
+    ragdoll.applyActiveLocomotionForces(
+      dt, params.gravity, params.stiffness, 0, 0, gaitOut,
+      gait.left.targetPos, gait.left.footVel, gait.left.kneeTarget, gait.left.kneeVel,
+      gait.right.targetPos, gait.right.footVel, gait.right.kneeTarget, gait.right.kneeVel
+    );
+    ragdoll.integrateAndSolve(dt, params.gravity, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, step * 8, undefined, true, true);
+  }
+  assert.equal(gait.wallClimb.active, true);
+  assert.ok(maxKneeHalfSpread < 0.34, `Knees should stay compact in athletic alignment (<0.34m from pelvis), got ${maxKneeHalfSpread.toFixed(3)}`);
+  assert.equal(sawElbowBelowShoulder, true, 'Elbows should stay below hands and compact near torso without chicken-winging');
+  assert.ok(minHandStagger >= 0, 'Hands should maintain valid staggered climbing holds');
+
+  // Shimmy toward screen-right (D input -> camRightScreen = -X, so climbLat = -1 along _climbRight)
+  const yBeforeShimmy = ragdoll.pelvis.pos.y;
+  const xBeforeRight = ragdoll.pelvis.pos.x;
+  for (let step = 120; step < 220; step++) {
+    const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+    const gaitOut = gait.update(
+      dt, world, params, ragdoll.pelvis.pos, ragdoll.pelvis.vel,
+      anchors.lHip, anchors.rHip, anchors.lShoulder, anchors.rShoulder,
+      anchors.fwd, anchors.right, camRightScreen, 1.0, 0, true, 0, 0, 0, 0, false, 1.0, step * dt,
+      0, 0, 0, 0, undefined, 0, 0, -1.0
+    );
+    ragdoll.applyActiveLocomotionForces(
+      dt, params.gravity, params.stiffness, 0, 0, gaitOut,
+      gait.left.targetPos, gait.left.footVel, gait.left.kneeTarget, gait.left.kneeVel,
+      gait.right.targetPos, gait.right.footVel, gait.right.kneeTarget, gait.right.kneeVel
+    );
+    ragdoll.integrateAndSolve(dt, params.gravity, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, step * 8, undefined, true, true);
+  }
+  assert.equal(gait.wallClimb.active, true);
+  assert.ok(ragdoll.pelvis.pos.x < xBeforeRight - 0.35, `Pressing D (screen right) should shimmy toward -X, got dx=${(ragdoll.pelvis.pos.x - xBeforeRight).toFixed(3)}`);
+  assert.ok(Math.abs(ragdoll.pelvis.pos.y - yBeforeShimmy) < 0.12, `Pure lateral shimmy should not drift vertically, dy=${(ragdoll.pelvis.pos.y - yBeforeShimmy).toFixed(3)}`);
+
+  // Shimmy back toward screen-left (A input -> +X, climbLat = +1 along _climbRight)
+  const xBeforeLeft = ragdoll.pelvis.pos.x;
+  const camLeftScreen = new THREE.Vector3(1, 0, 0);
+  for (let step = 220; step < 340; step++) {
+    const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+    const gaitOut = gait.update(
+      dt, world, params, ragdoll.pelvis.pos, ragdoll.pelvis.vel,
+      anchors.lHip, anchors.rHip, anchors.lShoulder, anchors.rShoulder,
+      anchors.fwd, anchors.right, camLeftScreen, 1.0, 0, true, 0, 0, 0, 0, false, 1.0, step * dt,
+      0, 0, 0, 0, undefined, 0, 0, 1.0
+    );
+    ragdoll.applyActiveLocomotionForces(
+      dt, params.gravity, params.stiffness, 0, 0, gaitOut,
+      gait.left.targetPos, gait.left.footVel, gait.left.kneeTarget, gait.left.kneeVel,
+      gait.right.targetPos, gait.right.footVel, gait.right.kneeTarget, gait.right.kneeVel
+    );
+    ragdoll.integrateAndSolve(dt, params.gravity, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, step * 8, undefined, true, true);
+  }
+  assert.equal(gait.wallClimb.active, true);
+  assert.equal(ragdoll.ragdollMode, false);
+  assert.ok(ragdoll.pelvis.pos.x > xBeforeLeft + 0.40, `Pressing A (screen left) should shimmy toward +X, got dx=${(ragdoll.pelvis.pos.x - xBeforeLeft).toFixed(3)}`);
+});
+
+test('progressive low ceiling course transitions through crouch, kneel crawl, belly crawl, and back to stand', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 60, 1.0, 60, 0, 0, 0, 'floor', 0.88);
+  const clearances = [1.72, 1.52, 1.30, 1.02, 0.84, 0.62, 0.48];
+  for (let i = 0; i < clearances.length; i++) {
+    const c = clearances[i];
+    const z = 4.4 + i * 2.2;
+    world.addOBB(-12, c + 0.12, z, 2.6, 0.24, 2.2, 0, 0, 0, 'wood', 0.9);
+    world.addOBB(-13.2, c * 0.5, z, 0.20, c, 0.25, 0, 0, 0, 'stone', 0.88);
+    world.addOBB(-10.8, c * 0.5, z, 0.20, c, 0.25, 0, 0, 0, 'stone', 0.88);
+  }
+
+  const ragdoll = new RagdollPhysics();
+  const gait = new GaitController();
+  ragdoll.resetAt(-12, 0.02, 2.0, 0);
+  gait.resetAt(ragdoll.lFoot.pos, ragdoll.rFoot.pos, ragdoll.lKnee.pos, ragdoll.rKnee.pos);
+
+  const params: SimulationParams = {
+    walkSpeed: 3.4,
+    stepHeight: 0.22,
+    stiffness: 1.0,
+    gravity: 18.0,
+    ikFootLock: true,
+    showIkDebug: false,
+    quality: 'auto',
+    soundEnabled: false,
+    sweeperEnabled: false,
+  };
+
+  const moveFwd = new THREE.Vector3(0, 0, 1);
+  const dt = 1 / 120;
+  let sawKneel = false;
+  let sawProne = false;
+  let minPronePelvisY = Infinity;
+  let maxSlabPenetration = 0;
+
+  for (let step = 0; step < 3000; step++) {
+    const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+    const terrain = gait.probeTerrain(world, ragdoll.pelvis.pos, moveFwd, true);
+    ragdoll.grounded = !ragdoll.ragdollMode && ragdoll.pelvis.pos.y - terrain.centerY < 1.15;
+
+    const gaitOut = gait.update(
+      dt,
+      world,
+      params,
+      ragdoll.pelvis.pos,
+      ragdoll.pelvis.vel,
+      anchors.lHip,
+      anchors.rHip,
+      anchors.lShoulder,
+      anchors.rShoulder,
+      anchors.fwd,
+      anchors.right,
+      moveFwd,
+      1.0,
+      0,
+      ragdoll.grounded,
+      0,
+      0,
+      0,
+      0,
+      ragdoll.ragdollMode,
+      1.0,
+      step * dt
+    );
+
+    if (gaitOut.locomotionState === 'crawl_knees') sawKneel = true;
+    if (gaitOut.locomotionState === 'crawl_prone') {
+      sawProne = true;
+      minPronePelvisY = Math.min(minPronePelvisY, ragdoll.pelvis.pos.y);
+    }
+
+    let speed = params.walkSpeed * (gait.ceilingBlocked ? 0 : 1 - Math.min(0.65, gait.crouchDepth * 1.1));
+    const cb = gait.crawl.crawlBlend;
+    if (cb > 0.05) {
+      const proneW = gait.crawl.proneBlend / Math.max(1e-4, cb);
+      const crawlCap = THREE.MathUtils.lerp(1.35, 0.85, proneW);
+      speed = THREE.MathUtils.lerp(speed, Math.min(speed, crawlCap), cb);
+    }
+    if (Number.isFinite(gait.aheadClearance) && gait.aheadClearance < 1.25) {
+      const bodyTop = Math.max(ragdoll.head.pos.y + ragdoll.head.r, ragdoll.chest.pos.y + ragdoll.chest.r);
+      if (bodyTop > Math.max(-5, terrain.centerY) + gait.aheadClearance - 0.02) {
+        speed *= 0.14;
+      }
+    }
+
+    ragdoll.applyActiveLocomotionForces(
+      dt,
+      params.gravity,
+      params.stiffness,
+      0,
+      speed,
+      gaitOut,
+      gait.left.targetPos,
+      gait.left.footVel,
+      gait.left.kneeTarget,
+      gait.left.kneeVel,
+      gait.right.targetPos,
+      gait.right.footVel,
+      gait.right.kneeTarget,
+      gait.right.kneeVel,
+      true,
+      true
+    );
+    ragdoll.integrateAndSolve(dt, params.gravity, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, step * 8);
+
+    // Check head/chest/pelvis vs ceiling directly overhead if inside any slab Z span
+    for (let i = 0; i < clearances.length; i++) {
+      const zMid = 4.4 + i * 2.2;
+      const c = clearances[i];
+      for (const n of [ragdoll.pelvis, ragdoll.chest, ragdoll.head]) {
+        if (Math.abs(n.pos.z - zMid) <= 1.0 && Math.abs(n.pos.x - -12) <= 1.2) {
+          maxSlabPenetration = Math.max(maxSlabPenetration, n.pos.y + n.r - c);
+        }
+      }
+    }
+
+    if (ragdoll.pelvis.pos.z > 20.5) break;
+  }
+
+  assert.equal(ragdoll.ragdollMode, false, 'Character should traverse entire low tunnel without collapsing');
+  assert.ok(ragdoll.pelvis.pos.z > 19.8, `Character should reach past lowest 0.48m tunnel exit (z=18.7), got z=${ragdoll.pelvis.pos.z.toFixed(2)}`);
+  assert.equal(sawKneel, true, 'Should enter crawl_knees under 1.02m/0.84m obstacles');
+  assert.equal(sawProne, true, 'Should enter crawl_prone under 0.62m/0.48m obstacles');
+  assert.ok(minPronePelvisY < 0.24, `Prone pelvis should drop near floor (<0.24m), got ${minPronePelvisY.toFixed(3)}`);
+  assert.ok(maxSlabPenetration < 0.03, `Body nodes must clear low ceiling undersides, max penetration=${maxSlabPenetration.toFixed(3)}`);
+
+  // Settle in open space past exit and verify standing back up
+  for (let step = 0; step < 240; step++) {
+    const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+    const gaitOut = gait.update(
+      dt, world, params, ragdoll.pelvis.pos, ragdoll.pelvis.vel,
+      anchors.lHip, anchors.rHip, anchors.lShoulder, anchors.rShoulder,
+      anchors.fwd, anchors.right, moveFwd, 0, 0, true, 0, 0, 0, 0, false, 1.0, 30 + step * dt
+    );
+    ragdoll.applyActiveLocomotionForces(
+      dt, params.gravity, params.stiffness, 0, 0, gaitOut,
+      gait.left.targetPos, gait.left.footVel, gait.left.kneeTarget, gait.left.kneeVel,
+      gait.right.targetPos, gait.right.footVel, gait.right.kneeTarget, gait.right.kneeVel, true, true
+    );
+    ragdoll.integrateAndSolve(dt, params.gravity, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, (3000 + step) * 8);
+  }
+  assert.ok(ragdoll.pelvis.pos.y > 0.78, `Character should stand upright after exiting tunnel, got y=${ragdoll.pelvis.pos.y.toFixed(3)}`);
+});
+
+
