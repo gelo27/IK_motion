@@ -4,6 +4,7 @@ export type CharacterLocomotionState =
   | 'idle'
   | 'walk'
   | 'run'
+  | 'crouch'
   | 'ascend'
   | 'descend'
   | 'slope'
@@ -11,6 +12,10 @@ export type CharacterLocomotionState =
   | 'crawl_knees'
   | 'crawl_prone'
   | 'climb'
+  | 'ladder_climb'
+  | 'ladder_descend'
+  | 'ladder_top_out'
+  | 'ladder_mount_top'
   | 'rope_climb'
   | 'rope_descend'
   | 'rope_swing'
@@ -19,6 +24,7 @@ export type CharacterLocomotionState =
   | 'getup';
 
 export type QualityPreset = 'auto' | 'high' | 'mobile';
+export type RunStyle = 'athletic' | 'dynamic';
 
 export type TeleportId =
   | 'center'
@@ -31,6 +37,7 @@ export type TeleportId =
   | 'beam'
   | 'parkour'
   | 'climb'
+  | 'ladder'
   | 'rope'
   | 'ceiling'
   | 'squeeze';
@@ -48,12 +55,21 @@ export interface SimulationParams {
   quality: QualityPreset;
   soundEnabled: boolean;
   sweeperEnabled: boolean;
+  runStyle?: RunStyle;
   advancedBodyIK?: boolean;
   dynamicWeightTransfer?: boolean;
   recoverySteps?: boolean;
   proceduralLookAt?: boolean;
   secondaryMotion?: boolean;
   animationLod?: boolean;
+}
+
+export interface CarryLoadState {
+  active: boolean;
+  massKg: number;
+  half: number;
+  loadRatio: number;
+  worldPos: THREE.Vector3;
 }
 
 export interface HudTelemetry {
@@ -64,7 +80,10 @@ export interface HudTelemetry {
   fps: number;
   ragdollActive: boolean;
   sweeperEnabled: boolean;
-  manualStance?: 'auto' | 'kneel_crawl' | 'prone_crawl';
+  crouchActive?: boolean;
+  carriedMassKg?: number;
+  nearbyCrateMassKg?: number;
+  jumpBlocked?: boolean;
 }
 
 export interface OBBCollider {

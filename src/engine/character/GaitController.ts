@@ -1,12 +1,13 @@
 import * as THREE from 'three';
-import { CrawlLocomotion, classifyCeilingStance, type ManualStance } from './CrawlLocomotion';
+import { CrawlLocomotion, classifyCeilingStance } from './CrawlLocomotion';
 import { NarrowPassage } from './NarrowPassage';
 import { ObstacleLocomotion } from './ObstacleLocomotion';
 import { solveTwoBoneIK, KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
 import { dampValue, dampAngle } from '../math/spring';
 import type { CollisionWorld } from '../world/CollisionWorld';
-import type { CharacterLocomotionState, RaycastHit, SimulationParams } from '../types';
+import type { CarryLoadState, CharacterLocomotionState, RaycastHit, SimulationParams } from '../types';
 import { DEFAULT_ANTHROPOMETRY, type TerrainProbeResult } from './BiomechanicsConfig';
+import { LadderLocomotion, type LadderFramePose } from './LadderLocomotion';
 import type { RopeFramePose } from './RopeLocomotion';
 import {
   createEmptyLedgeProbe,
@@ -113,6 +114,10 @@ export interface GaitFrameOutput {
   lHandTarget: THREE.Vector3;
   rElbowTarget: THREE.Vector3;
   rHandTarget: THREE.Vector3;
+  lElbowVel?: THREE.Vector3;
+  lHandVel?: THREE.Vector3;
+  rElbowVel?: THREE.Vector3;
+  rHandVel?: THREE.Vector3;
   lHandPalmNormal: THREE.Vector3;
   rHandPalmNormal: THREE.Vector3;
   lHandContactActive: boolean;
@@ -127,6 +132,7 @@ export interface GaitFrameOutput {
   climbYaw: number;
   ropeActive?: boolean;
   ropeClimbActive?: boolean;
+  ladderActive?: boolean;
   crawlBlend?: number;
   kneelBlend?: number;
   proneBlend?: number;
@@ -221,6 +227,9 @@ const _prevCrawlLFoot = new THREE.Vector3();
 const _prevCrawlRFoot = new THREE.Vector3();
 const _prevCrawlLKnee = new THREE.Vector3();
 const _prevCrawlRKnee = new THREE.Vector3();
+const _carryHandGoal = new THREE.Vector3();
+const _carryElbowGoal = new THREE.Vector3();
+const _carryCubePos = new THREE.Vector3();
 
 export interface LandingImpactProfile {
   tier: 0 | 1 | 2 | 3;
@@ -365,6 +374,7 @@ export class GaitController {
   public readonly crawl = new CrawlLocomotion();
   public readonly narrowPassage = new NarrowPassage();
   public readonly obstacles = new ObstacleLocomotion();
+  public readonly ladder = new LadderLocomotion();
   private narrowBlend = 0;
   private readonly wallHands = [-1,1].map(() => ({ valid:false, moving:false, phase:0, from:new THREE.Vector3(), target:new THREE.Vector3(), planted:new THREE.Vector3() }));
   private wallHandTravel = 0;
@@ -442,7 +452,9 @@ export class GaitController {
   };
 
   public crouchDepth = 0;
+  public crouchPhase = 0;
   public ceilingBlocked = false;
+  private dynRunBlend = 0;
   private supportLean = 0;
   private recoveryHold = 0;
   private smoothSlopeGrade = 0;
@@ -453,6 +465,14 @@ export class GaitController {
   private rWallBlend = 0;
   private edgeFallTimer = 0;
   private edgeTeeterLevel = 0;
+  private prevLElbowTarget = new THREE.Vector3();
+  private prevLHandTarget = new THREE.Vector3();
+  private prevRElbowTarget = new THREE.Vector3();
+  private prevRHandTarget = new THREE.Vector3();
+  private armVelInitialized = false;
+  public carryBlend = 0;
+  public readonly carryHoldPos = new THREE.Vector3();
+  private carryLoadRatio = 0;
 
   private output: GaitFrameOutput = {
     locomotionState: 'idle',
@@ -469,6 +489,10 @@ export class GaitController {
     lHandTarget: new THREE.Vector3(),
     rElbowTarget: new THREE.Vector3(),
     rHandTarget: new THREE.Vector3(),
+    lElbowVel: new THREE.Vector3(),
+    lHandVel: new THREE.Vector3(),
+    rElbowVel: new THREE.Vector3(),
+    rHandVel: new THREE.Vector3(),
     lHandPalmNormal: new THREE.Vector3(0, -1, 0),
     rHandPalmNormal: new THREE.Vector3(0, -1, 0),
     lHandContactActive: false,
@@ -523,6 +547,7 @@ export class GaitController {
     this.output.climbActive = false;
     this.output.ropeActive = true;
     this.output.ropeClimbActive = pose.isClimbing;
+    this.output.ladderActive = false;
     this.output.climbTargetPelvis.copy(pose.targetPelvisPos);
     this.output.climbTargetVel.copy(pose.targetPelvisVel);
     this.output.climbYaw = pose.targetYaw;
@@ -555,11 +580,78 @@ export class GaitController {
     return this.output;
   }
 
+  public applyLadderPose(pose: LadderFramePose, terrain: TerrainProbeResult, dt: number): GaitFrameOutput {
+    const invDt = 1 / Math.max(1e-4, dt);
+    this.pelvisTwist = pose.pelvisTwist;
+    this.shoulderTwist = pose.shoulderTwist;
+    this.pelvicList = pose.pelvicList;
+    this.weightShift = pose.weightShift;
+
+    this.output.locomotionState = pose.locomotionState;
+    this.output.terrain = terrain;
+    this.output.targetPelvisY = pose.targetPelvisPos.y;
+    this.output.targetPelvisVelY = pose.targetPelvisVel.y;
+    this.prevTargetPelvisY = pose.targetPelvisPos.y;
+    this.output.pelvisTwist = pose.pelvisTwist;
+    this.output.shoulderTwist = pose.shoulderTwist;
+    this.output.pelvicList = pose.pelvicList;
+    this.output.weightShift = pose.weightShift;
+    this.output.chestOffset.copy(pose.chestOffset);
+    this.output.headOffset.copy(pose.headOffset);
+    this.output.lElbowTarget.copy(pose.lElbowTarget);
+    this.output.lHandTarget.copy(pose.lHandTarget);
+    this.output.rElbowTarget.copy(pose.rElbowTarget);
+    this.output.rHandTarget.copy(pose.rHandTarget);
+    this.output.lHandPalmNormal.copy(pose.lHandPalmNormal);
+    this.output.rHandPalmNormal.copy(pose.rHandPalmNormal);
+    this.output.lHandContactActive = pose.lHandContactActive;
+    this.output.rHandContactActive = pose.rHandContactActive;
+    this.output.mantleActive = false;
+    this.output.climbActive = false;
+    this.output.ropeActive = false;
+    this.output.ropeClimbActive = false;
+    this.output.ladderActive = true;
+    this.output.climbTargetPelvis.copy(pose.targetPelvisPos);
+    this.output.climbTargetVel.copy(pose.targetPelvisVel);
+    this.output.climbYaw = pose.targetYaw;
+    this.output.wallPushStrength = 0;
+    this.output.wallPushDir.set(0, 0, 0);
+    this.output.crawlBlend = 0;
+    this.output.kneelBlend = 0;
+    this.output.proneBlend = 0;
+    this.output.stepEvents.length = 0;
+
+    const updateLadderFoot = (foot: FootGaitState, target: THREE.Vector3, knee: THREE.Vector3) => {
+      foot.isSwing = false;
+      foot.wasSwing = false;
+      foot.locked = false;
+      foot.yaw = pose.targetYaw;
+      foot.yawInitialized = true;
+      foot.pitch = dampValue(foot.pitch, pose.footPitch, 14, dt);
+      foot.roll = dampValue(foot.roll, pose.footRoll, 14, dt);
+      foot.pivotPitch = 0;
+      foot.targetPos.copy(target);
+      foot.kneeTarget.copy(knee);
+      foot.plantedPos.copy(target);
+      foot.footVel.copy(foot.targetPos).sub(foot.prevTargetPos).multiplyScalar(invDt);
+      foot.kneeVel.copy(foot.kneeTarget).sub(foot.prevKneePos).multiplyScalar(invDt);
+      if (foot.footVel.lengthSq() > 144) foot.footVel.setLength(12);
+      if (foot.kneeVel.lengthSq() > 144) foot.kneeVel.setLength(12);
+      foot.prevTargetPos.copy(foot.targetPos);
+      foot.prevKneePos.copy(foot.kneeTarget);
+    };
+
+    updateLadderFoot(this.left, pose.lFootTarget, pose.lKneeTarget);
+    updateLadderFoot(this.right, pose.rFootTarget, pose.rKneeTarget);
+    return this.output;
+  }
+
   public resetAt(lFootPos: THREE.Vector3, rFootPos: THREE.Vector3, lKneePos: THREE.Vector3, rKneePos: THREE.Vector3): void {
     this.cycle = 0;
     this.strideWeight = 0;
     this.supportLean = 0;
     this.crouchDepth = 0;
+    this.crouchPhase = 0;
     this.crawl.reset();
     this.ceilingClearance = Infinity;
     this.aheadClearance = Infinity;
@@ -577,6 +669,14 @@ export class GaitController {
     this.ceilingBlocked = false;
     this.recoveryHold = 0;
     this.runBlend = 0;
+    this.dynRunBlend = 0;
+    this.carryBlend = 0;
+    this.carryLoadRatio = 0;
+    this.armVelInitialized = false;
+    this.output.lElbowVel?.set(0, 0, 0);
+    this.output.lHandVel?.set(0, 0, 0);
+    this.output.rElbowVel?.set(0, 0, 0);
+    this.output.rHandVel?.set(0, 0, 0);
     this.pelvisTwist = 0;
     this.shoulderTwist = 0;
     this.pelvicList = 0;
@@ -607,7 +707,11 @@ export class GaitController {
     this.wallClimb.activeLimb = -1;
     this.wallClimb.lastLimb = 3;
     this.wallClimb.swingT = 0;
+    this.ladder.reset();
     this.output.climbActive = false;
+    this.output.ropeActive = false;
+    this.output.ropeClimbActive = false;
+    this.output.ladderActive = false;
     this.output.climbTargetVel.set(0, 0, 0);
 
     const footFloorY = (lFootPos.y + rFootPos.y) * 0.5 - this.anthropometry.footSoleOffset;
@@ -708,13 +812,13 @@ export class GaitController {
     return classifyTerrainProbe(centerY, aheadY, rearY, centerNormalY, aheadNormalY, probeDist);
   }
 
-  public setManualStance(stance: ManualStance): void {
-    this.crawl.manualStance = stance;
+  public setCrouchActive(active: boolean): void {
+    this.crawl.crouchRequested = active;
   }
 
-  public toggleManualStance(stance: 'kneel_crawl' | 'prone_crawl'): ManualStance {
-    this.crawl.manualStance = this.crawl.manualStance === stance ? 'auto' : stance;
-    return this.crawl.manualStance;
+  public toggleCrouch(): boolean {
+    this.crawl.crouchRequested = !this.crawl.crouchRequested;
+    return this.crawl.crouchRequested;
   }
 
   public updateCeiling(
@@ -726,7 +830,9 @@ export class GaitController {
     dt: number,
     grounded = true,
     airTime = 0,
-    ragdollMode = false
+    ragdollMode = false,
+    bodyFwd?: THREE.Vector3,
+    carrying = false
   ): void {
     const height = this.anthropometry.standingPelvisHeight + this.anthropometry.spineLen + this.anthropometry.neckLen + 0.218;
     const scale = height / 1.85;
@@ -734,31 +840,50 @@ export class GaitController {
     let aheadClearance = Infinity;
 
     if (floor > -9) {
-      const dx = direction.x;
-      const dz = direction.z;
-      const ahead = Math.min(1.40 * scale, 0.36 * scale + speed * 0.28);
-      // Start rays low (floor + 0.14*scale) so 0.48m prone-crawl ceilings are reliably detected from underneath!
+      const fwdDir = bodyFwd ?? direction;
+      const dx = fwdDir.x;
+      const dz = fwdDir.z;
       const rayStartY = floor + 0.14 * scale;
-      const isCrawlWide = this.crawl.isCrawling;
-      const minDist = isCrawlWide ? -0.78 * scale : -0.22 * scale;
-      const maxDist = isCrawlWide ? Math.max(ahead, 1.05 * scale) : ahead;
-      const steps = isCrawlWide ? 4 : 3;
+      const isCrawling = this.crawl.isCrawling;
 
-      for (let i = 0; i <= steps; i++) {
-        const distance = THREE.MathUtils.lerp(minDist, maxDist, i / steps);
+      // Probe strictly overhead of the character's actual body footprint (pelvis -> chest -> head).
+      // Only when already crawling under an obstacle do we also cover trailing legs and immediate head lip.
+      const torsoHorizReach = Math.hypot(this.output.chestOffset.x, this.output.chestOffset.z)
+        + Math.hypot(this.output.headOffset.x, this.output.headOffset.z);
+      const bodyFrontDist = isCrawling
+        ? Math.max(0.72 * scale, torsoHorizReach + 0.16 * scale)
+        : Math.max(0.20 * scale, torsoHorizReach + 0.08 * scale);
+      const bodyBackDist = isCrawling ? -0.58 * scale : -0.14 * scale;
+      const bodySteps = isCrawling ? 4 : 3;
+
+      for (let i = 0; i <= bodySteps; i++) {
+        const distance = THREE.MathUtils.lerp(bodyBackDist, bodyFrontDist, i / bodySteps);
         for (let side = -1; side <= 1; side++) {
           _rayOrigin.set(
-            pelvis.x + dx * distance + dz * side * 0.19 * scale,
+            pelvis.x + dx * distance + dz * side * 0.16 * scale,
             rayStartY,
-            pelvis.z + dz * distance - dx * side * 0.19 * scale
+            pelvis.z + dz * distance - dx * side * 0.16 * scale
           );
           const hit = world.raycast(_rayOrigin, _upVec, 2.5 * scale, _edgeHit);
           if (hit && hit.normal.y < -0.45) {
-            const c = hit.point.y - floor;
-            clearance = Math.min(clearance, c);
-            if (distance >= 0.12 * scale) {
-              aheadClearance = Math.min(aheadClearance, c);
-            }
+            clearance = Math.min(clearance, hit.point.y - floor);
+          }
+        }
+      }
+
+      // Separate immediate-ahead probe for smooth speed pacing only when already crouched/crawling
+      const ahead = Math.min(0.95 * scale, 0.34 * scale + speed * 0.18);
+      for (let i = 0; i <= 2; i++) {
+        const distance = THREE.MathUtils.lerp(bodyFrontDist, Math.max(bodyFrontDist + 0.15 * scale, ahead), i / 2);
+        for (let side = -1; side <= 1; side += 2) {
+          _rayOrigin.set(
+            pelvis.x + direction.x * distance + direction.z * side * 0.16 * scale,
+            rayStartY,
+            pelvis.z + direction.z * distance - direction.x * side * 0.16 * scale
+          );
+          const hit = world.raycast(_rayOrigin, _upVec, 2.5 * scale, _edgeHit);
+          if (hit && hit.normal.y < -0.45) {
+            aheadClearance = Math.min(aheadClearance, hit.point.y - floor);
           }
         }
       }
@@ -767,21 +892,32 @@ export class GaitController {
     this.ceilingClearance = clearance;
     this.aheadClearance = aheadClearance;
 
-    const classification = classifyCeilingStance(clearance, this.anthropometry, this.crawl.manualStance);
+    // Never auto-crouch or auto-crawl unless C is active (or already trapped under a low ceiling from crouch/crawl).
+    const underCeiling = clearance < height - 0.04 * scale;
+    const effectiveCrouch = this.crawl.crouchRequested || (this.crawl.wasUnderCeiling && underCeiling);
+    if (effectiveCrouch && underCeiling) {
+      this.crawl.wasUnderCeiling = true;
+    } else if (!underCeiling) {
+      this.crawl.wasUnderCeiling = false;
+    }
+
+    const classification = classifyCeilingStance(clearance, this.anthropometry, effectiveCrouch, carrying);
     this.ceilingBlocked = classification.blocked;
 
     const effectiveStance =
       ragdollMode || (!grounded && airTime > 0.12) ? 'stand' : classification.stance;
 
-    // Keep bipedal crouch depth maxed while in crawl stances so crouch->kneel/prone->stand blends never pop upward
-    const targetCrouch =
-      effectiveStance === 'stand'
-        ? 0
-        : effectiveStance === 'crouch'
-          ? classification.crouchDepth
-          : 0.60 * scale;
-
-    this.crouchDepth = dampValue(this.crouchDepth, targetCrouch, targetCrouch > this.crouchDepth ? 18 : 5, dt);
+    const targetCrouchPhase = effectiveStance === 'stand' ? 0 : 1;
+    this.crouchPhase = dampValue(
+      this.crouchPhase,
+      targetCrouchPhase,
+      targetCrouchPhase > this.crouchPhase ? 7.0 : 6.2,
+      dt
+    );
+    if (this.crouchPhase < 0.002 && targetCrouchPhase === 0) {
+      this.crouchPhase = 0;
+    }
+    this.crouchDepth = this.crouchPhase * (carrying ? 0.42 : 0.60) * scale;
     this.crawl.updateBlends(effectiveStance, dt);
   }
 
@@ -1001,13 +1137,15 @@ export class GaitController {
     slipDir?: THREE.Vector3,
     stumbleTimer = 0,
     climbVertInput?: number,
-    climbLatInput?: number
+    climbLatInput?: number,
+    carry?: CarryLoadState
   ): GaitFrameOutput {
     this.output.stepEvents.length = 0;
     this.output.mantleLegTransfer = false;
     this.output.climbActive = false;
     this.output.ropeActive = false;
     this.output.ropeClimbActive = false;
+    this.output.ladderActive = false;
     this.output.crawlBlend = 0;
     this.output.kneelBlend = 0;
     this.output.proneBlend = 0;
@@ -1024,6 +1162,11 @@ export class GaitController {
     this.output.edgeInstability = 0;
     this.output.unsupportedFallDir.set(0, 0, 0);
 
+    const isCarrying = !!(carry?.active && !ragdollMode);
+    const loadRatio = isCarrying ? THREE.MathUtils.clamp(carry!.loadRatio, 0.1, 1.3) : 0;
+    this.carryBlend = dampValue(this.carryBlend, isCarrying ? 1 : 0, 12, dt);
+    this.carryLoadRatio = isCarrying ? loadRatio : dampValue(this.carryLoadRatio, 0, 10, dt);
+
     if (this.mantle.cooldown > 0) {
       this.mantle.cooldown = Math.max(0, this.mantle.cooldown - dt);
     }
@@ -1031,7 +1174,7 @@ export class GaitController {
       this.wallClimb.cooldown = Math.max(0, this.wallClimb.cooldown - dt);
     }
 
-    const narrow = this.narrowPassage.active && grounded && !ragdollMode;
+    const narrow = this.narrowPassage.active && grounded && !ragdollMode && !isCarrying;
     this.narrowBlend = dampValue(this.narrowBlend, narrow ? 1 : 0, 12, dt);
     const horizSpeed = Math.hypot(pelvisVel.x, pelvisVel.z);
     if (horizSpeed > 0.14) {
@@ -1044,7 +1187,7 @@ export class GaitController {
 
     const terrain = this.probeTerrain(world, pelvisPos, _moveNorm, moveMag > 0.08 || horizSpeed > 0.22);
     this.output.terrain = terrain;
-    this.updateCeiling(world, pelvisPos, terrain.centerY, _moveNorm, horizSpeed, dt, grounded, airTime, ragdollMode);
+    this.updateCeiling(world, pelvisPos, terrain.centerY, _moveNorm, horizSpeed, dt, grounded, airTime, ragdollMode, fwd, isCarrying);
     if (grounded && !ragdollMode && !narrow && !this.mantle.active && !this.wallClimb.active && !this.crawl.isCrawling && moveMag > 0.08) {
       this.obstacles.classify(world, pelvisPos, moveDir, terrain.centerY, this.anthropometry);
     } else {
@@ -1057,20 +1200,21 @@ export class GaitController {
       this.floorYInitialized = true;
     }
 
-    // Cancel mantle or wall climb if ragdoll/heavy hit triggers
-    if (ragdollMode && this.mantle.active) {
+    // Cancel mantle or wall climb if ragdoll/heavy hit/carrying triggers
+    if ((ragdollMode || isCarrying) && this.mantle.active) {
       this.mantle.active = false;
       this.mantle.cooldown = 0.6;
     }
-    if ((ragdollMode || hitStun > 0.22) && this.wallClimb.active) {
+    if ((ragdollMode || isCarrying || hitStun > 0.22) && this.wallClimb.active) {
       this.cancelWallClimb(0.6);
     }
 
     this.ledgeProbe.found = false;
     this.wallClimbProbe.found = false;
-    // Check for climbable knee-to-chest ledge or tall vertical wall ahead when approaching
+    // Check for climbable knee-to-chest ledge or tall vertical wall ahead when approaching (blocked while carrying a cube)
     if (
       !ragdollMode &&
+      !isCarrying &&
       !this.mantle.active &&
       !this.wallClimb.active &&
       !narrow &&
@@ -1142,9 +1286,9 @@ export class GaitController {
       return this.updateMantleFrame(dt, pelvisPos, lHip, rHip, lShoulder, rShoulder, fwd, right, terrain);
     }
 
-    // Probe nearby vertical walls for hand bracing & push-off (suppressed when crawling)
+    // Probe nearby vertical walls for hand bracing & push-off (suppressed when crawling or carrying)
     _chestEst.copy(pelvisPos).add(this.output.chestOffset);
-    if (!this.crawl.isCrawling) {
+    if (!this.crawl.isCrawling && !isCarrying) {
       probeWallContacts(
         world,
         _chestEst,
@@ -1202,14 +1346,19 @@ export class GaitController {
     const targetStrideW = (moveMag > 0.08 || isStumbling || turnInPlace) && !activeLandBrace ? 1.0 : 0.0;
     this.strideWeight = dampValue(this.strideWeight, targetStrideW, isStumbling ? 14 : 8.5, dt);
 
-    // Smooth biomechanical Walk -> Run transition (subdued on stairs & steep climbs for clean footwork)
+    // Smooth biomechanical Walk -> Run transition (blocked while carrying a cube; subdued on stairs & slopes)
     const paceScale = Math.sqrt((this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86);
     const rawRunT = THREE.MathUtils.clamp((horizSpeed / paceScale - 2.65) / 1.65, 0, 1);
     const targetRunBlend = rawRunT * rawRunT * (3 - 2 * rawRunT);
     const climbDamp = terrain.isStairAscent || terrain.isStairDescent ? 0.18 : terrain.isSlope ? 0.45 : 1.0;
-    this.runBlend = dampValue(this.runBlend, targetRunBlend * (1-this.narrowBlend) * climbDamp * (1 - Math.min(1, this.crouchDepth * 4)), 8, dt);
+    this.runBlend = dampValue(this.runBlend, (isCarrying ? 0 : targetRunBlend) * (1 - this.narrowBlend) * climbDamp * (1 - Math.min(1, this.crouchDepth * 4)), 8, dt);
+    this.dynRunBlend = dampValue(this.dynRunBlend, params.runStyle === 'dynamic' ? 1 : 0, 10, dt);
+    const dynRun = this.runBlend * this.dynRunBlend;
 
-    const stanceRatio = narrow ? 0.72 : turnInPlace ? 0.65 : THREE.MathUtils.lerp(0.58, 0.40, this.runBlend);
+    const runStanceRatio = THREE.MathUtils.lerp(0.40, 0.29, this.dynRunBlend);
+    const baseStanceRatio = narrow ? 0.72 : turnInPlace ? 0.65 : THREE.MathUtils.lerp(0.58, runStanceRatio, this.runBlend);
+    const carryStanceTarget = Math.min(0.74, 0.62 + 0.10 * this.carryLoadRatio);
+    const stanceRatio = Math.max(baseStanceRatio, THREE.MathUtils.lerp(baseStanceRatio, carryStanceTarget, this.carryBlend));
 
     // Stride sizing
     const gradeMag = Math.abs(this.smoothSlopeGrade);
@@ -1221,8 +1370,11 @@ export class GaitController {
           : 1.0;
 
     const legScale = (this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86;
-    let strideHalf = Math.min(0.40 * legScale, 0.12 * legScale + horizSpeed * 0.10) * this.strideWeight * slopeStrideScale;
-    strideHalf *= 1 - Math.min(0.35, this.crouchDepth * 0.55);
+    const maxRunStride = THREE.MathUtils.lerp(0.40, 0.47, dynRun) * legScale;
+    const strideSpeedGain = THREE.MathUtils.lerp(0.10, 0.11, dynRun);
+    let strideHalf = Math.min(maxRunStride, 0.12 * legScale + horizSpeed * strideSpeedGain) * this.strideWeight * slopeStrideScale;
+    strideHalf *= 1 - Math.min(0.42, this.crouchPhase * 0.42);
+    strideHalf *= 1 - 0.30 * this.carryLoadRatio * this.carryBlend;
     if (narrow) strideHalf = Math.min(strideHalf, 0.18 * legScale);
     if (turnInPlace && !isStumbling) strideHalf = 0;
     if (terrain.isStairAscent) {
@@ -1242,24 +1394,33 @@ export class GaitController {
     // Pelvic twist, thoracic counter-rotation, pelvic list & lateral weight shift
     const cycleSin = Math.sin(this.cycle * Math.PI * 2);
     const cycleCos = Math.cos(this.cycle * Math.PI * 2);
+    const sharpCos = Math.tanh(2.5 * cycleCos) / Math.tanh(2.5);
+    const sharpSin = Math.tanh(2.3 * cycleSin) / Math.tanh(2.3);
+    const twistWave = THREE.MathUtils.lerp(cycleCos, sharpCos, dynRun);
+    const shiftWave = THREE.MathUtils.lerp(cycleSin, sharpSin, dynRun);
 
-    const targetPelvisTwist = cycleCos * 0.115 * this.strideWeight * (1-this.narrowBlend*0.9);
-    const targetShoulderTwist = -targetPelvisTwist * 1.18;
+    const carryTwistDamp = 1 - 0.45 * this.carryBlend;
+    const pelvisTwistAmp = THREE.MathUtils.lerp(0.115, 0.26, dynRun) * carryTwistDamp;
+    const shoulderCounterMult = THREE.MathUtils.lerp(1.18, 1.52, dynRun) * (1 - 0.35 * this.carryBlend);
+    const targetPelvisTwist = twistWave * pelvisTwistAmp * this.strideWeight * (1-this.narrowBlend*0.9);
+    const targetShoulderTwist = -targetPelvisTwist * shoulderCounterMult;
     const landBalW = Math.min(1, landingBalanceTimer * 2.2);
-    const targetPelvicList = cycleSin * 0.020 * this.strideWeight * (1-this.narrowBlend*0.5) + landingSide * 0.025 * landBalW;
-    const targetWeightShift = -cycleSin * 0.032 * this.strideWeight + landingSide * 0.065 * landBalW;
+    const pelvicListAmp = THREE.MathUtils.lerp(0.020, 0.032, dynRun);
+    const weightShiftAmp = THREE.MathUtils.lerp(0.032, 0.046, dynRun) * (1 + 0.32 * this.carryLoadRatio * this.carryBlend);
+    const targetPelvicList = shiftWave * pelvicListAmp * this.strideWeight * (1-this.narrowBlend*0.5) + landingSide * 0.025 * landBalW;
+    const targetWeightShift = -shiftWave * weightShiftAmp * this.strideWeight + landingSide * 0.065 * landBalW;
 
-    this.pelvisTwist = dampValue(this.pelvisTwist, targetPelvisTwist, 12, dt);
-    this.shoulderTwist = dampValue(this.shoulderTwist, targetShoulderTwist, 12, dt);
-    this.pelvicList = dampValue(this.pelvicList, targetPelvicList, 12, dt);
-    this.weightShift = dampValue(this.weightShift, targetWeightShift, 12, dt);
+    this.pelvisTwist = dampValue(this.pelvisTwist, targetPelvisTwist, 12 + 4 * dynRun, dt);
+    this.shoulderTwist = dampValue(this.shoulderTwist, targetShoulderTwist, 12 + 4 * dynRun, dt);
+    this.pelvicList = dampValue(this.pelvicList, targetPelvicList, 12 + 4 * dynRun, dt);
+    this.weightShift = dampValue(this.weightShift, targetWeightShift, 12 + 4 * dynRun, dt);
 
-    // Spring-mass flight hop on run (zeroed on stairs so feet stay crisp)
-    const flightWave = Math.sin((this.cycle - 0.315) * Math.PI * 4);
+    // Spring-mass flight hop on run (peaks mid-flight around c=0.30/0.80, descends before 0.0/0.5 touchdown)
+    const flightWave = Math.sin((this.cycle - 0.18) * Math.PI * 4);
     const flightLift =
       terrain.isStairAscent || terrain.isStairDescent
         ? 0
-        : Math.max(0, flightWave) * 0.07 * this.runBlend * this.strideWeight;
+        : Math.max(0, flightWave) * (0.065 + 0.015 * dynRun) * this.runBlend * this.strideWeight;
 
     // Euphoria airborne anticipation: predictive time-to-impact braceBlend & active flailWeight
     const floorRefY = terrain.centerY > -9 ? terrain.centerY : 0;
@@ -1301,7 +1462,8 @@ export class GaitController {
       landingCurve,
       airTime,
       airFlailIntensity,
-      braceBlend
+      braceBlend,
+      dynRun
     );
     this.updateFoot(
       this.right,
@@ -1324,7 +1486,8 @@ export class GaitController {
       landingCurve,
       airTime,
       airFlailIntensity,
-      braceBlend
+      braceBlend,
+      dynRun
     );
 
     // Check single/double-leg edge overhang support (narrow beams, high ledges)
@@ -1470,19 +1633,28 @@ export class GaitController {
     this.smoothFloorY = dampValue(this.smoothFloorY, desiredFloorY, floorDampRate, dt);
 
     const walkBob = Math.cos(this.cycle * Math.PI * 4 - Math.PI) * 0.020 * (1 - this.runBlend);
-    const runHop = (0.025 + flightWave * 0.082) * this.runBlend;
+    const runHop = (0.010 + flightWave * (0.062 + 0.008 * dynRun)) * this.runBlend;
     const strideBob = (walkBob + runHop) * this.strideWeight;
 
     // Tall natural standing & compass-gait walk so legs straighten cleanly at idle and mid-stance
     const walkBaseDrop = 0.004 * this.strideWeight * (1 - this.runBlend);
-    const runBaseDrop = 0.025 * this.runBlend * this.strideWeight;
+    const runBaseDrop = (0.032 + 0.078 * dynRun) * this.runBlend * this.strideWeight;
     const climbSoft = this.smoothSlopeGrade > 0.08 ? Math.min(0.018, this.smoothSlopeGrade * 0.035) : 0;
     const descendSoft = this.smoothSlopeGrade < -0.08 ? Math.min(0.055, Math.abs(this.smoothSlopeGrade) * 0.075) : 0;
     const standingPelvisY =
       this.anthropometry.standingPelvisHeight - walkBaseDrop - runBaseDrop - climbSoft - descendSoft;
 
+    // Two-stage biomechanical crouch:
+    // Stage 1 (0.0 -> 0.50): Bend the spine forward as much as possible while keeping knees unlocked/tall.
+    // Stage 2 (0.42 -> 1.00): Bend knees + spine together to lower the pelvis.
+    const charScale = (this.anthropometry.standingPelvisHeight + this.anthropometry.spineLen + this.anthropometry.neckLen + 0.218) / 1.85;
+    const spineCrouch = THREE.MathUtils.smoothstep(this.crouchPhase, 0.0, 0.50);
+    const kneeCrouch = THREE.MathUtils.smoothstep(this.crouchPhase, 0.42, 1.0);
+    const crouchPelvisDrop = (0.025 * spineCrouch + 0.405 * kneeCrouch) * charScale;
+
     const effectiveLandingSquash = landingTier > 0 ? landingSquash * landingCurve : landingSquash;
-    let nextTargetPelvisY = this.smoothFloorY + standingPelvisY + strideBob - effectiveLandingSquash - this.crouchDepth * 0.82 - 0.035*this.narrowBlend;
+    const carryPelvisDrop = (0.015 + 0.055 * this.carryLoadRatio) * charScale * this.carryBlend;
+    let nextTargetPelvisY = this.smoothFloorY + standingPelvisY + strideBob - effectiveLandingSquash - crouchPelvisDrop - carryPelvisDrop - 0.035*this.narrowBlend;
     // Limit pelvis height using the actual reach of planted, supported legs.
     // Leave flight, mantling and unsupported feet out of the constraint.
     if (grounded && params.ikFootLock && this.runBlend < 0.5 && landingTier === 0 && !terrain.isStairAscent && !(terrain.isSlope && this.smoothSlopeGrade > 0.06)) {
@@ -1508,7 +1680,7 @@ export class GaitController {
     this.output.pelvicList = this.pelvicList;
     this.output.weightShift = this.weightShift;
 
-    // Spine & Head posture offsets (including multi-tier landing hinge & edge counter-lean)
+    // Spine & Head posture offsets (including multi-tier landing hinge, dynamic sprint lean & spine-first crouch)
     const breathe = Math.sin(timeSec * 2.2) * 0.006 * (1 - this.strideWeight);
     const slopeLean =
       this.smoothSlopeGrade > 0.05
@@ -1531,7 +1703,19 @@ export class GaitController {
           : landingTier === 1
             ? 0.025 * landingCurve
             : effectiveLandingSquash * 0.15;
-    const leanFwd = moveMag * (0.012 + this.runBlend * 0.105) + slopeLean + landingChestFwd + this.crouchDepth * 0.42;
+
+    const baseRunLeanFwd = moveMag * (0.012 + this.runBlend * 0.105);
+    const dynLeanAngle = moveMag * dynRun * 0.82;
+    const crouchSpineAngle = spineCrouch * 1.28 + kneeCrouch * 0.12;
+    const activeSpineAngle = Math.max(dynLeanAngle, crouchSpineAngle);
+    const spineYBase = activeSpineAngle > 0.01
+      ? Math.cos(activeSpineAngle) * this.anthropometry.spineLen
+      : this.anthropometry.spineLen;
+    const spineFwdBase = activeSpineAngle > 0.01
+      ? THREE.MathUtils.lerp(baseRunLeanFwd, Math.sin(activeSpineAngle) * this.anthropometry.spineLen, Math.max(dynRun, spineCrouch))
+      : baseRunLeanFwd;
+    const carryCounterLean = (0.032 + 0.095 * this.carryLoadRatio) * this.carryBlend * (1 - spineCrouch * 0.7);
+    const leanFwd = spineFwdBase + slopeLean + landingChestFwd - carryCounterLean;
 
     const counterLeanX = isStumbling ? THREE.MathUtils.clamp(-pelvisVel.x * 0.045, -0.18, 0.18) : 0;
     const counterLeanZ = isStumbling ? THREE.MathUtils.clamp(-pelvisVel.z * 0.045, -0.18, 0.18) : 0;
@@ -1554,7 +1738,7 @@ export class GaitController {
     this.output.chestOffset
       .set(
         counterLeanX + wallBraceBackX + airSlipX,
-        this.anthropometry.spineLen + breathe - this.crouchDepth * 0.10 - landingChestDrop - (!grounded ? 0.04 * braceBlend : 0),
+        spineYBase + breathe - landingChestDrop - (!grounded ? 0.04 * braceBlend : 0),
         counterLeanZ + wallBraceBackZ + airSlipZ
       )
       .addScaledVector(fwd, leanFwd * (this.wallProbe.frontBlocked ? 0.25 : 1.0) + airBraceHunch)
@@ -1570,24 +1754,31 @@ export class GaitController {
     this.supportLean = dampValue(this.supportLean, supportLean, 10, dt);
     if (params.dynamicWeightTransfer) this.output.chestOffset.addScaledVector(right, this.supportLean);
 
+    const dynNeckAngle = moveMag * dynRun * 0.42;
+    const neckY = THREE.MathUtils.lerp(this.anthropometry.neckLen, Math.cos(dynNeckAngle) * this.anthropometry.neckLen, dynRun);
+    const neckFwd = THREE.MathUtils.lerp(0.015, Math.sin(dynNeckAngle) * this.anthropometry.neckLen, dynRun);
     this.output.headOffset
-      .set(0, this.anthropometry.neckLen - this.crouchDepth * 0.12 - (landingTier === 3 ? 0.03 * landingCurve : 0) - (!grounded ? 0.025 * braceBlend : 0), 0)
+      .set(0, neckY - (landingTier === 3 ? 0.03 * landingCurve : 0) - (!grounded ? 0.025 * braceBlend : 0), 0)
       .addScaledVector(
         fwd,
-        0.015 - this.smoothSlopeGrade * 0.04 + (landingTier >= 2 ? 0.05 * landingCurve : 0) + (!grounded ? 0.05 * braceBlend : 0)
+        neckFwd - this.smoothSlopeGrade * 0.04 + (landingTier >= 2 ? 0.05 * landingCurve : 0) + (!grounded ? 0.05 * braceBlend : 0)
       )
       .addScaledVector(right, turnBank * 0.55);
 
-    // Bend the physical neck forward with the torso; keep its bone length.
-    if (this.crouchDepth > 0.005) {
-      const bend = THREE.MathUtils.clamp(this.crouchDepth / 0.60, 0, 1);
-      const angle = bend * 0.95;
-      this.output.headOffset.set(0, Math.cos(angle) * this.anthropometry.neckLen, 0)
-        .addScaledVector(fwd, Math.sin(angle) * this.anthropometry.neckLen);
+    // Bend the physical neck forward with the spine-first crouch while preserving neck length.
+    if (this.crouchPhase > 0.005) {
+      const neckAngle = spineCrouch * 1.05 + kneeCrouch * 0.23;
+      this.output.headOffset.set(0, Math.cos(neckAngle) * this.anthropometry.neckLen, 0)
+        .addScaledVector(fwd, Math.sin(neckAngle) * this.anthropometry.neckLen);
     }
 
-    // Arm counter-swing + uphill drive + landing counterbalance / edge-teeter flare
-    const armPhase = Math.sin(this.cycle * Math.PI * 2);
+    // Arm counter-swing synced contralaterally to leg & shoulder twist (-cos peaks back on L when L leg lands forward)
+    const armPhaseSin = -Math.cos(this.cycle * Math.PI * 2);
+    const armPhase = THREE.MathUtils.lerp(
+      armPhaseSin,
+      Math.tanh(1.55 * armPhaseSin) / Math.tanh(1.55),
+      dynRun
+    );
     const climbArmBoost = terrain.isStairAscent || this.smoothSlopeGrade > 0.10 ? 1.28 : 1.0;
     const armScale = (this.anthropometry.upperArmLen + this.anthropometry.forearmLen) / 0.54;
     const swingAmp = armScale * Math.min(0.40, (0.12 + horizSpeed * 0.065) * climbArmBoost) * this.strideWeight;
@@ -1637,6 +1828,76 @@ export class GaitController {
       .addScaledVector(right, 0.02 + airFlare * 0.5 + rLandBal * 0.7)
       .addScaledVector(fwd, rArmFwd + 0.055 + runArmBend * 0.92 + landArmFwd);
     this.output.rHandTarget.y += -0.24 * armScale + airLift + runArmBend + rLandBal;
+
+    // Anatomically exact 2-bone IK arm pump for dynamic sprint: bent ~90 deg throughout,
+    // forward hand drives up near upper chest/chin; back elbow punches back-up while forearm stays bent forward.
+    if (dynRun > 0.01 && grounded) {
+      const solveDynSprintArm = (
+        shoulder: THREE.Vector3,
+        side: -1 | 1,
+        phase: number,
+        outElbow: THREE.Vector3,
+        outHand: THREE.Vector3
+      ) => {
+        const fwdT = (phase + 1) * 0.5; // 0 = max backswing, 1 = max forward drive
+        const handFwd = THREE.MathUtils.lerp(-0.05, 0.23, fwdT) * armScale + landArmFwd;
+        const handY = (THREE.MathUtils.lerp(-0.25, -0.03, fwdT) - 0.14 * Math.sin(fwdT * Math.PI)) * armScale + airLift * 0.5;
+        const handLat = side * THREE.MathUtils.lerp(0.125, -0.015, fwdT) * armScale + side * (airFlare * 0.45);
+
+        _wallHandGoal
+          .copy(shoulder)
+          .addScaledVector(fwd, handFwd)
+          .addScaledVector(right, handLat);
+        _wallHandGoal.y += handY;
+
+        _armPole
+          .copy(fwd)
+          .multiplyScalar(THREE.MathUtils.lerp(-0.88, -0.35, fwdT))
+          .addScaledVector(right, side * THREE.MathUtils.lerp(0.36, 0.35, fwdT))
+          .addScaledVector(_upVec, THREE.MathUtils.lerp(-0.14, -0.87, fwdT))
+          .normalize();
+
+        solveTwoBoneIK(
+          shoulder,
+          _wallHandGoal,
+          _armPole,
+          this.anthropometry.upperArmLen,
+          this.anthropometry.forearmLen,
+          _wallElbowGoal,
+          _clampedHand,
+          0.992,
+          ELBOW_LIMITS
+        );
+        outElbow.lerp(_wallElbowGoal, dynRun);
+        outHand.lerp(_clampedHand, dynRun);
+      };
+
+      solveDynSprintArm(lShoulder, -1, armPhase, this.output.lElbowTarget, this.output.lHandTarget);
+      solveDynSprintArm(rShoulder, 1, -armPhase, this.output.rElbowTarget, this.output.rHandTarget);
+    }
+
+    // Keep arms tucked comfortably above ground when bending forward / crouching
+    const crouchArmW = this.crouchPhase * (1 - this.crawl.crawlBlend);
+    if (crouchArmW > 0.01 && grounded) {
+      const tuckArm = (shoulder: THREE.Vector3, side: -1 | 1, armFwd: number, outElbow: THREE.Vector3, outHand: THREE.Vector3) => {
+        _wallElbowGoal
+          .copy(shoulder)
+          .addScaledVector(right, side * 0.085 * armScale)
+          .addScaledVector(fwd, -0.07 * armScale + armFwd * 0.42);
+        _wallElbowGoal.y += -0.18 * armScale;
+
+        _wallHandGoal
+          .copy(_wallElbowGoal)
+          .addScaledVector(right, side * 0.015 * armScale)
+          .addScaledVector(fwd, 0.16 * armScale + armFwd * 0.48);
+        _wallHandGoal.y += -0.08 * armScale;
+
+        outElbow.lerp(_wallElbowGoal, crouchArmW);
+        outHand.lerp(_wallHandGoal, crouchArmW);
+      };
+      tuckArm(lShoulder, -1, lArmFwd, this.output.lElbowTarget, this.output.lHandTarget);
+      tuckArm(rShoulder, 1, rArmFwd, this.output.rElbowTarget, this.output.rHandTarget);
+    }
 
     // Euphoria Airborne Arms: active windmill flailing smoothly transitioning into predictive catchFall brace before impact
     if (!grounded && (flailWeight > 0.02 || braceBlend > 0.02)) {
@@ -1792,6 +2053,55 @@ export class GaitController {
           this.output.wallPushStrength = THREE.MathUtils.clamp((0.54 - dom.dist) / 0.22, 0, 0.85);
         }
       }
+    }
+
+    // Two-handed carry cradle IK gripping the cube in front of the torso
+    if (this.carryBlend > 0.01 && isCarrying && carry) {
+      const hScale = this.anthropometry.footSoleOffset / 0.08;
+      const holdHeightOffset = (0.19 - 0.12 * loadRatio) * hScale;
+      const holdFwdDist = 0.23 * hScale + carry.half * 0.94;
+      const carryWalkBob = -Math.abs(Math.sin(this.cycle * Math.PI * 2)) * (0.010 + 0.015 * loadRatio) * this.strideWeight;
+      _carryCubePos
+        .copy(pelvisPos)
+        .addScaledVector(fwd, holdFwdDist)
+        .addScaledVector(right, this.weightShift * 0.35);
+      _carryCubePos.y = pelvisPos.y + holdHeightOffset + carryWalkBob - this.crouchDepth * 0.18;
+      this.carryHoldPos.copy(_carryCubePos);
+
+      const gripSpread = carry.half + 0.03 * hScale;
+      const gripDrop = (0.02 + 0.04 * loadRatio) * hScale;
+      for (const side of [-1, 1] as const) {
+        const shoulder = side < 0 ? lShoulder : rShoulder;
+        const outElbow = side < 0 ? this.output.lElbowTarget : this.output.rElbowTarget;
+        const outHand = side < 0 ? this.output.lHandTarget : this.output.rHandTarget;
+        _carryHandGoal
+          .copy(_carryCubePos)
+          .addScaledVector(right, side * gripSpread)
+          .addScaledVector(fwd, -carry.half * 0.14);
+        _carryHandGoal.y -= gripDrop;
+        _armPole
+          .copy(fwd).multiplyScalar(-0.34)
+          .addScaledVector(right, side * 0.70)
+          .addScaledVector(_upVec, -0.62)
+          .normalize();
+        solveTwoBoneIK(
+          shoulder,
+          _carryHandGoal,
+          _armPole,
+          this.anthropometry.upperArmLen,
+          this.anthropometry.forearmLen,
+          _carryElbowGoal,
+          _clampedHand,
+          0.985,
+          ELBOW_LIMITS
+        );
+        outElbow.lerp(_carryElbowGoal, this.carryBlend);
+        outHand.lerp(_clampedHand, this.carryBlend);
+      }
+      this.output.lHandPalmNormal.copy(right);
+      this.output.rHandPalmNormal.copy(right).negate();
+      this.output.lHandContactActive = false;
+      this.output.rHandContactActive = false;
     }
 
     if (narrow) {
@@ -1982,6 +2292,8 @@ export class GaitController {
       (this.crawl.targetStance === 'kneel_crawl' && this.crawl.crawlBlend > 0.30)
     ) {
       state = 'crawl_knees';
+    } else if (this.crouchPhase > 0.18 && this.crawl.crawlBlend < 0.30) {
+      state = 'crouch';
     } else if (horizSpeed > 0.32 || moveMag > 0.12) {
       if (terrain.isStairAscent) state = 'ascend';
       else if (terrain.isStairDescent) state = 'descend';
@@ -1989,6 +2301,23 @@ export class GaitController {
       else if (this.runBlend > 0.45) state = 'run';
       else state = 'walk';
     }
+
+    const invDtArm = 1 / Math.max(1e-4, dt);
+    const updateArmVel = (target: THREE.Vector3, prev: THREE.Vector3, out: THREE.Vector3 | undefined) => {
+      if (!out) return;
+      if (!this.armVelInitialized) {
+        out.copy(pelvisVel);
+      } else {
+        out.copy(target).sub(prev).multiplyScalar(invDtArm);
+        if (out.lengthSq() > 324) out.setLength(18);
+      }
+      prev.copy(target);
+    };
+    updateArmVel(this.output.lElbowTarget, this.prevLElbowTarget, this.output.lElbowVel);
+    updateArmVel(this.output.lHandTarget, this.prevLHandTarget, this.output.lHandVel);
+    updateArmVel(this.output.rElbowTarget, this.prevRElbowTarget, this.output.rElbowVel);
+    updateArmVel(this.output.rHandTarget, this.prevRHandTarget, this.output.rHandVel);
+    this.armVelInitialized = true;
 
     this.output.locomotionState = state;
     return this.output;
@@ -2674,7 +3003,8 @@ export class GaitController {
     landingCurve = 0,
     airTime = 0,
     airFlailIntensity = 0,
-    braceBlend = 0
+    braceBlend = 0,
+    dynRun = 0
   ): void {
     const p = (this.cycle + phaseOffset) % 1.0;
     const isSwing = this.strideWeight > 0.18 && p >= stanceRatio && grounded;
@@ -2703,7 +3033,9 @@ export class GaitController {
         // Ascending stairs: level foot cleanly over riser so toe never dips into step edge
         targetPitch = THREE.MathUtils.lerp(0.08, 0.02, swT);
       } else {
-        targetPitch = swT < 0.35 ? -0.26 * (1 - swT / 0.35) : 0.24 * ((swT - 0.35) / 0.65);
+        const toeFlick = -0.26 - 0.22 * dynRun;
+        const strikePitch = 0.24 + 0.10 * dynRun;
+        targetPitch = swT < 0.35 ? toeFlick * (1 - swT / 0.35) : strikePitch * ((swT - 0.35) / 0.65);
       }
     } else {
       const sy = Math.sin(foot.yaw), cy = Math.cos(foot.yaw);
@@ -2820,11 +3152,32 @@ export class GaitController {
         horizT = swT * swT * (3 - 2 * swT);
       }
 
-      const tx = THREE.MathUtils.lerp(foot.swingStartPos.x, _sampleXZ.x, horizT);
-      const tz = THREE.MathUtils.lerp(foot.swingStartPos.z, _sampleXZ.z, horizT);
+      let tx = THREE.MathUtils.lerp(foot.swingStartPos.x, _sampleXZ.x, horizT);
+      let tz = THREE.MathUtils.lerp(foot.swingStartPos.z, _sampleXZ.z, horizT);
 
+      // Hip-relative teardrop swing matching the Arc & Spacing reference:
+      // extends cleanly behind into rear flight split, curls heel up sharply under hip,
+      // drives knee high forward, then snaps down into active pawback contact.
+      if (dynRun > 0.01 && !isClimbingStep && !isDescendingStep && !steppingOver) {
+        const relFwd = swT < 0.18
+          ? THREE.MathUtils.lerp(-1.0, -1.28, THREE.MathUtils.smoothstep(swT, 0.0, 0.18))
+          : swT < 0.50
+            ? THREE.MathUtils.lerp(-1.28, -0.10, THREE.MathUtils.smoothstep(swT, 0.18, 0.50))
+            : swT < 0.88
+              ? THREE.MathUtils.lerp(-0.10, 0.98, THREE.MathUtils.smoothstep(swT, 0.50, 0.88))
+              : THREE.MathUtils.lerp(0.98, 0.92, THREE.MathUtils.smoothstep(swT, 0.88, 1.0));
+        const startBlend = THREE.MathUtils.smoothstep(swT, 0.0, 0.10);
+        const hipGoalX = hipPos.x + _moveNorm.x * (landDist * relFwd) + right.x * latFlare;
+        const hipGoalZ = hipPos.z + _moveNorm.z * (landDist * relFwd) + right.z * latFlare;
+        const dynTx = THREE.MathUtils.lerp(foot.swingStartPos.x, hipGoalX, startBlend);
+        const dynTz = THREE.MathUtils.lerp(foot.swingStartPos.z, hipGoalZ, startBlend);
+        tx = THREE.MathUtils.lerp(tx, dynTx, dynRun);
+        tz = THREE.MathUtils.lerp(tz, dynTz, dynRun);
+      }
+
+      const legScaleFoot = (this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86;
       const speedStepScale = Math.min(1.42, 0.54 + horizSpeed * 0.22);
-      const baseLift = (this.narrowPassage.active ? Math.min(params.stepHeight,0.10) : params.stepHeight) * speedStepScale * this.strideWeight * (1 + this.runBlend * 0.18) * (1 - Math.min(0.35, this.crouchDepth * 0.55));
+      const baseLift = (this.narrowPassage.active ? Math.min(params.stepHeight,0.10) : params.stepHeight) * speedStepScale * this.strideWeight * (1 + this.runBlend * 0.18) * (1 - Math.min(0.40, this.crouchPhase * 0.40)) * (1 - 0.24 * this.carryLoadRatio * this.carryBlend);
       const endY = landY + this.anthropometry.footSoleOffset;
 
       // One shared under-foot probe for clearance and support.
@@ -2860,7 +3213,11 @@ export class GaitController {
         // Level or smooth slope: raycast directly beneath current (tx, tz) so swing foot NEVER clips into ramps!
         const surfaceUnderY = curUnderHit ? _edgeHit.point.y + this.anthropometry.footSoleOffset : terrain.centerY + this.anthropometry.footSoleOffset;
         const baseH = Math.max(THREE.MathUtils.lerp(foot.swingStartPos.y, endY, horizT), surfaceUnderY);
-        ty = baseH + Math.sin(swT * Math.PI) * baseLift + flightLift;
+        const athleticArc = Math.sin(swT * Math.PI) * baseLift;
+        const dynPeakLift = Math.max(baseLift * 1.32, 0.48 * legScaleFoot) * this.strideWeight;
+        const arcPhase = THREE.MathUtils.clamp(swT / 0.96, 0, 1);
+        const dynArc = Math.pow(Math.sin(Math.pow(arcPhase, 0.88) * Math.PI), 1.35) * dynPeakLift;
+        ty = Math.min(hipPos.y - 0.16 * legScaleFoot, baseH + THREE.MathUtils.lerp(athleticArc, dynArc, dynRun) + flightLift);
       }
 
       foot.targetPos.set(tx, ty, tz);
@@ -2884,7 +3241,7 @@ export class GaitController {
           foot.supportGroundY = _footHit.point.y;
           this.output.stepEvents.push({
             side: foot.side,
-            strength: Math.min(1, 0.35 + horizSpeed * 0.16),
+            strength: Math.min(1, (0.35 + horizSpeed * 0.16) * (1 + 0.65 * this.carryLoadRatio * this.carryBlend)),
             surfaceType: _footHit.collider.surfaceType,
           });
         } else {
@@ -2894,11 +3251,16 @@ export class GaitController {
         foot.locked = true;
       }
 
+      // Shift idle foot stance slightly forward under the leaning torso during spine-first crouch
+      const spineCrouchStance = THREE.MathUtils.smoothstep(this.crouchPhase, 0.0, 0.50);
+      const kneeCrouchStance = THREE.MathUtils.smoothstep(this.crouchPhase, 0.42, 1.0);
+      const crouchFootFwd = (0.07 * spineCrouchStance + 0.04 * kneeCrouchStance) * (1 - this.crawl.crawlBlend);
+
       if (params.ikFootLock && this.strideWeight > 0.12) {
         const dx = foot.plantedPos.x - hipPos.x;
         const dz = foot.plantedPos.z - hipPos.z;
         const legScale = (this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86;
-        const maxLockReach = Math.min(0.44 * legScale, Math.max(0.28 * legScale, strideHalf * 1.32));
+        const maxLockReach = Math.min((0.44 + 0.18 * dynRun) * legScale, Math.max(0.28 * legScale, strideHalf * 1.32));
         if (dx * dx + dz * dz > maxLockReach * maxLockReach) {
           const dist = Math.hypot(dx, dz);
           const scale = maxLockReach / dist;
@@ -2916,14 +3278,16 @@ export class GaitController {
         foot.targetPos.copy(foot.plantedPos);
       } else {
         const stT = this.strideWeight > 0.18 ? p / stanceRatio : 0.5;
-        const localFwd = THREE.MathUtils.lerp(strideHalf, -strideHalf, stT) * this.strideWeight;
+        const localFwd = THREE.MathUtils.lerp(strideHalf, -strideHalf, stT) * this.strideWeight + crouchFootFwd;
         _sampleXZ.copy(hipPos).addScaledVector(_moveNorm, localFwd);
 
         if (this.strideWeight <= 0.12) {
-          const idleDist = Math.hypot(foot.plantedPos.x - hipPos.x, foot.plantedPos.z - hipPos.z);
-          if (idleDist > 0.20) {
-            foot.plantedPos.x = dampValue(foot.plantedPos.x, hipPos.x, 8, dt);
-            foot.plantedPos.z = dampValue(foot.plantedPos.z, hipPos.z, 8, dt);
+          const targetIdleX = hipPos.x + fwd.x * crouchFootFwd;
+          const targetIdleZ = hipPos.z + fwd.z * crouchFootFwd;
+          const idleDist = Math.hypot(foot.plantedPos.x - targetIdleX, foot.plantedPos.z - targetIdleZ);
+          if (idleDist > 0.14 || crouchFootFwd > 0.01) {
+            foot.plantedPos.x = dampValue(foot.plantedPos.x, targetIdleX, 8, dt);
+            foot.plantedPos.z = dampValue(foot.plantedPos.z, targetIdleZ, 8, dt);
           }
           _rayOrigin.set(foot.plantedPos.x, hipPos.y + 0.65, foot.plantedPos.z);
           if (world.raycast(_rayOrigin, _rayDown, 3.0, _footHit)) {
@@ -2962,7 +3326,7 @@ export class GaitController {
     // 3. Medial sagittal clamp so left & right legs never cross
     _relToPelvis.copy(foot.targetPos).sub(pelvisPos);
     const lat = _relToPelvis.dot(right);
-    const minMedial = 0.065;
+    const minMedial = THREE.MathUtils.lerp(0.065, 0.042, dynRun) + 0.045 * this.carryLoadRatio * this.carryBlend;
     if (lat * foot.side < minMedial) {
       const push = minMedial * foot.side - lat;
       foot.targetPos.addScaledVector(right, push);
@@ -2996,8 +3360,12 @@ export class GaitController {
       }
     }
 
-    // 4. Compute 2-Bone Analytical Knee IK (elevate pole on stairs/uphill climbs for high natural knee lift)
-    const uphillPoleLift = terrain.isStairAscent ? 0.18 : this.smoothSlopeGrade > 0.10 ? 0.08 : 0.0;
+    // 4. Compute 2-Bone Analytical Knee IK (elevate pole on stairs/uphill climbs & high sprint knee drive)
+    const swTForKnee = isSwing ? THREE.MathUtils.clamp((p - stanceRatio) / Math.max(0.05, 1.0 - stanceRatio), 0, 1) : 0;
+    const dynKneeDriveLift = isSwing
+      ? dynRun * Math.sin(THREE.MathUtils.clamp((swTForKnee - 0.30) / 0.68, 0, 1) * Math.PI) * 0.36
+      : 0;
+    const uphillPoleLift = (terrain.isStairAscent ? 0.18 : this.smoothSlopeGrade > 0.10 ? 0.08 : 0.0) + dynKneeDriveLift;
     _poleHint
       .copy(fwd)
       .addScaledVector(right, foot.side * 0.025)
@@ -3019,8 +3387,8 @@ export class GaitController {
     foot.footVel.copy(foot.targetPos).sub(foot.prevTargetPos).multiplyScalar(invDt);
     foot.kneeVel.copy(foot.kneeTarget).sub(foot.prevKneePos).multiplyScalar(invDt);
 
-    if (foot.footVel.lengthSq() > 196) foot.footVel.setLength(14);
-    if (foot.kneeVel.lengthSq() > 196) foot.kneeVel.setLength(14);
+    if (foot.footVel.lengthSq() > 576) foot.footVel.setLength(24);
+    if (foot.kneeVel.lengthSq() > 576) foot.kneeVel.setLength(24);
 
     foot.prevTargetPos.copy(foot.targetPos);
     foot.prevKneePos.copy(foot.kneeTarget);

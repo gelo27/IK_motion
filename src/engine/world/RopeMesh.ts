@@ -78,6 +78,22 @@ function createBraidedRopeTextures(maxAnisotropy: number): {
   return { colorMap, bumpMap };
 }
 
+export function buildRopeTubeIndices(tubularSegments: number, radialSegments: number): number[] {
+  const vertsPerRing = radialSegments + 1;
+  const indices: number[] = [];
+  for (let i = 0; i < tubularSegments; i++) {
+    for (let j = 0; j < radialSegments; j++) {
+      const a = i * vertsPerRing + j;
+      const b = (i + 1) * vertsPerRing + j;
+      const c = (i + 1) * vertsPerRing + (j + 1);
+      const d = i * vertsPerRing + (j + 1);
+      indices.push(a, d, b);
+      indices.push(b, d, c);
+    }
+  }
+  return indices;
+}
+
 export class RopeMesh {
   private readonly rope: VerletRope;
   private readonly tubularSegments: number;
@@ -119,7 +135,6 @@ export class RopeMesh {
     const positions = new Float32Array(vertCount * 3);
     const normals = new Float32Array(vertCount * 3);
     const uvs = new Float32Array(vertCount * 2);
-    const indices: number[] = [];
 
     for (let i = 0; i <= tubularSegments; i++) {
       const v = i / tubularSegments;
@@ -131,16 +146,7 @@ export class RopeMesh {
       }
     }
 
-    for (let i = 0; i < tubularSegments; i++) {
-      for (let j = 0; j < radialSegments; j++) {
-        const a = i * vertsPerRing + j;
-        const b = (i + 1) * vertsPerRing + j;
-        const c = (i + 1) * vertsPerRing + (j + 1);
-        const d = i * vertsPerRing + (j + 1);
-        indices.push(a, b, d);
-        indices.push(b, c, d);
-      }
-    }
+    const indices = buildRopeTubeIndices(tubularSegments, radialSegments);
 
     this.geometry = new THREE.BufferGeometry();
     this.posAttr = new THREE.BufferAttribute(positions, 3);

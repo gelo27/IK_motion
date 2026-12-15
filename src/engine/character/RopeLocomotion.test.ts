@@ -5,6 +5,9 @@ import { DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
 import { RopeLocomotion } from './RopeLocomotion';
 import { VerletRope } from '../world/VerletRope';
 import { CollisionWorld } from '../world/CollisionWorld';
+import { RagdollPhysics } from './RagdollPhysics';
+import { GaitController } from './GaitController';
+import type { SimulationParams } from '../types';
 
 test('RopeLocomotion engages nearby rope, climbs hand-over-hand upward, and respects top clamp', () => {
   const rope = new VerletRope(new THREE.Vector3(0, 5.4, 0), 4.6, 25, 0.036);
@@ -160,3 +163,89 @@ test('RopeLocomotion requires rhythmic phase pumping for large arcs rather than 
   assert.ok(maxStaticAngle < 0.42, `Static hold should not rocket out past 24 deg, got ${maxStaticAngle}`);
   assert.ok(maxPumpAngle > maxStaticAngle + 0.16, `Rhythmic resonant pumping (${maxPumpAngle}) must outperform static hold (${maxStaticAngle})`);
 });
+
+test('Coupled RagdollPhysics + RopeLocomotion settles cleanly after climbing upward and stopping without bungee rebound', () => {
+  const rope = new VerletRope(new THREE.Vector3(0, 5.8, 0), 5.0, 25, 0.036);
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 40, 1, 40, 0, 0, 0, 'floor', 0.9);
+  const ragdoll = new RagdollPhysics();
+  const gait = new GaitController();
+  const loco = new RopeLocomotion();
+
+  ragdoll.resetAt(0, 0.02, 0.25, Math.PI);
+  gait.resetAt(ragdoll.lFoot.pos, ragdoll.rFoot.pos, ragdoll.lKnee.pos, ragdoll.rKnee.pos);
+
+  const params: SimulationParams = {
+    walkSpeed: 3.4,
+    stepHeight: 0.22,
+    stiffness: 1.0,
+    gravity: 18.0,
+    ikFootLock: true,
+    showIkDebug: false,
+    quality: 'auto',
+    soundEnabled: false,
+    sweeperEnabled: false,
+  };
+
+  const dt = 1 / 120;
+  const moveDir = new THREE.Vector3(0, 0, -1);
+  const grabbed = loco.tryEngage(
+    rope,
+    ragdoll.pelvis.pos,
+    ragdoll.pelvis.vel,
+    ragdoll.chest.pos,
+    ragdoll.lHand.pos,
+    ragdoll.rHand.pos,
+    true,
+    false,
+    1.0,
+    moveDir,
+    1.0,
+    Math.PI
+  );
+  assert.equal(grabbed, true);
+
+  // Climb upward for 1.0s then stop abruptly for 0.8s
+  let maxSettledVelY = 0;
+  let minSettledPelvisY = Infinity;
+  let maxSettledPelvisY = -Infinity;
+
+  for (let step = 0; step < 216; step++) {
+    const climbing = step < 120;
+    const vertIn = climbing ? 1.0 : 0;
+    const terrainProbe = gait.probeTerrain(world, ragdoll.pelvis.pos, moveDir, false);
+    const res = loco.update(dt, rope, world, ragdoll.anthropometry, ragdoll.pelvis.vel, vertIn, new THREE.Vector3(), 0, params.gravity, step * dt);
+    assert.equal(res.dismounted, false);
+
+    const gaitOut = gait.applyRopePose(loco.pose, terrainProbe, dt);
+
+    ragdoll.applyActiveLocomotionForces(
+      dt,
+      params.gravity,
+      params.stiffness,
+      0,
+      0,
+      gaitOut,
+      gait.left.targetPos,
+      gait.left.footVel,
+      gait.left.kneeTarget,
+      gait.left.kneeVel,
+      gait.right.targetPos,
+      gait.right.footVel,
+      gait.right.kneeTarget,
+      gait.right.kneeVel
+    );
+    ragdoll.integrateAndSolve(dt, params.gravity, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, step * 8, undefined, true, true);
+
+    if (step >= 145) {
+      maxSettledVelY = Math.max(maxSettledVelY, Math.abs(ragdoll.pelvis.vel.y));
+      minSettledPelvisY = Math.min(minSettledPelvisY, ragdoll.pelvis.pos.y);
+      maxSettledPelvisY = Math.max(maxSettledPelvisY, ragdoll.pelvis.pos.y);
+    }
+  }
+
+  const verticalOscillation = maxSettledPelvisY - minSettledPelvisY;
+  assert.ok(maxSettledVelY < 0.35, `Expected damped pelvis vertical speed after stopping climb, got ${maxSettledVelY.toFixed(3)} m/s`);
+  assert.ok(verticalOscillation < 0.035, `Expected minimal bungee oscillation on stop (<0.035m), got ${verticalOscillation.toFixed(4)}m`);
+});
+

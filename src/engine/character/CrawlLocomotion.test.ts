@@ -5,24 +5,28 @@ import { DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
 import { CrawlLocomotion, classifyCeilingStance } from './CrawlLocomotion';
 import { CollisionWorld } from '../world/CollisionWorld';
 
-test('classifyCeilingStance maps clearance intervals and manual overrides safely', () => {
+test('classifyCeilingStance maps clearance intervals strictly gated by C crouch state', () => {
   const p = DEFAULT_ANTHROPOMETRY;
 
-  assert.equal(classifyCeilingStance(Infinity, p, 'auto').stance, 'stand');
-  assert.equal(classifyCeilingStance(1.52, p, 'auto').stance, 'crouch');
-  assert.equal(classifyCeilingStance(1.02, p, 'auto').stance, 'kneel_crawl');
-  assert.equal(classifyCeilingStance(0.84, p, 'auto').stance, 'kneel_crawl');
-  assert.equal(classifyCeilingStance(0.62, p, 'auto').stance, 'prone_crawl');
-  assert.equal(classifyCeilingStance(0.48, p, 'auto').stance, 'prone_crawl');
+  // Without C crouch active, character never auto-crouches or auto-crawls
+  assert.equal(classifyCeilingStance(Infinity, p, false).stance, 'stand');
+  assert.equal(classifyCeilingStance(1.52, p, false).stance, 'stand');
+  assert.equal(classifyCeilingStance(1.02, p, false).stance, 'stand');
+  assert.equal(classifyCeilingStance(0.62, p, false).stance, 'stand');
+  assert.equal(classifyCeilingStance(0.48, p, false).stance, 'stand');
 
-  const tiny = classifyCeilingStance(0.32, p, 'auto');
+  // With C crouch active: crouch in open air, kneel crawl under <1.22m, prone crawl under <0.78m
+  assert.equal(classifyCeilingStance(Infinity, p, true).stance, 'crouch');
+  assert.equal(classifyCeilingStance(1.52, p, true).stance, 'crouch');
+  assert.equal(classifyCeilingStance(1.30, p, true).stance, 'crouch');
+  assert.equal(classifyCeilingStance(1.02, p, true).stance, 'kneel_crawl');
+  assert.equal(classifyCeilingStance(0.84, p, true).stance, 'kneel_crawl');
+  assert.equal(classifyCeilingStance(0.62, p, true).stance, 'prone_crawl');
+  assert.equal(classifyCeilingStance(0.48, p, true).stance, 'prone_crawl');
+
+  const tiny = classifyCeilingStance(0.32, p, true);
   assert.equal(tiny.stance, 'prone_crawl');
   assert.equal(tiny.blocked, true);
-
-  // Manual kneel in open air triggers kneel_crawl, but low ceiling (0.60m) forces prone_crawl
-  assert.equal(classifyCeilingStance(Infinity, p, 'kneel_crawl').stance, 'kneel_crawl');
-  assert.equal(classifyCeilingStance(0.60, p, 'kneel_crawl').stance, 'prone_crawl');
-  assert.equal(classifyCeilingStance(Infinity, p, 'prone_crawl').stance, 'prone_crawl');
 });
 
 test('CrawlLocomotion computePose respects overhead ceiling headroom and contralateral gait', () => {
@@ -58,3 +62,22 @@ test('CrawlLocomotion computePose respects overhead ceiling headroom and contral
   assert.ok(pronePose.lKneeTarget.y + 0.085 < 0.44);
   assert.ok(Math.abs(pronePose.lKneeTarget.x) > DEFAULT_ANTHROPOMETRY.hipHalfWidth);
 });
+
+test('classifyCeilingStance disables crawling and blocks low ceilings while carrying a cube', () => {
+  const p = DEFAULT_ANTHROPOMETRY;
+
+  // Standing / open crouch remains allowed while carrying
+  assert.equal(classifyCeilingStance(Infinity, p, false, true).stance, 'stand');
+  assert.equal(classifyCeilingStance(1.52, p, true, true).stance, 'crouch');
+  assert.equal(classifyCeilingStance(1.30, p, true, true).blocked, false);
+
+  // Ceilings that normally require kneel_crawl or prone_crawl remain blocked from crawling when carrying
+  const kneelHeight = classifyCeilingStance(1.02, p, true, true);
+  assert.equal(kneelHeight.stance, 'crouch');
+  assert.equal(kneelHeight.blocked, true);
+
+  const proneHeight = classifyCeilingStance(0.62, p, true, true);
+  assert.equal(proneHeight.stance, 'crouch');
+  assert.equal(proneHeight.blocked, true);
+});
+

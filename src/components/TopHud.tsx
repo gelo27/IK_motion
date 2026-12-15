@@ -8,6 +8,7 @@ const STATE_LABELS: Record<CharacterLocomotionState, { label: string; colorClass
   idle: { label: 'Стоїть', colorClass: 'text-emerald-300' },
   walk: { label: 'Йде', colorClass: 'text-sky-300' },
   run: { label: 'Біжить', colorClass: 'text-indigo-300' },
+  crouch: { label: 'Нахилився', colorClass: 'text-cyan-300' },
   ascend: { label: 'Підйом по сходах', colorClass: 'text-cyan-300' },
   descend: { label: 'Спуск по сходах', colorClass: 'text-teal-300' },
   slope: { label: 'Схил', colorClass: 'text-amber-300' },
@@ -15,6 +16,10 @@ const STATE_LABELS: Record<CharacterLocomotionState, { label: string; colorClass
   crawl_knees: { label: 'Повзання на колінах', colorClass: 'text-cyan-300' },
   crawl_prone: { label: 'Повзання на животі', colorClass: 'text-amber-300' },
   climb: { label: 'Залазить', colorClass: 'text-sky-200' },
+  ladder_climb: { label: 'Лізе по драбині ↑', colorClass: 'text-amber-300' },
+  ladder_descend: { label: 'Злазить по драбині ↓', colorClass: 'text-teal-300' },
+  ladder_top_out: { label: 'Вилазить нагору', colorClass: 'text-sky-200' },
+  ladder_mount_top: { label: 'Заходить на драбину ↓', colorClass: 'text-cyan-300' },
   rope_climb: { label: 'Лізе по мотузці', colorClass: 'text-amber-300' },
   rope_descend: { label: 'Спускається по мотузці', colorClass: 'text-teal-300' },
   rope_swing: { label: 'На мотузці', colorClass: 'text-sky-300' },
@@ -59,6 +64,29 @@ export function TopHud({ telemetry }: TopHudProps) {
             FPS <strong className="text-slate-200 font-medium">{telemetry.fps}</strong>
           </span>
         </div>
+
+        {(telemetry.carriedMassKg !== undefined || telemetry.nearbyCrateMassKg !== undefined) && (
+          <div
+            data-testid="hud-carry"
+            className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium"
+          >
+            {telemetry.carriedMassKg !== undefined ? (
+              <>
+                <span className="text-amber-300">
+                  Вантаж <strong className="font-mono-tabular">{telemetry.carriedMassKg} кг</strong>
+                </span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="text-slate-300">
+                  Обмежено: біг, лазіння, мотузка, повзання{telemetry.jumpBlocked ? ', стрибок' : ''}
+                </span>
+              </>
+            ) : (
+              <span className="text-sky-300">
+                Куб <strong className="font-mono-tabular">{telemetry.nearbyCrateMassKg} кг</strong> поруч · <span className="text-slate-300">E — взяти</span>
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </header>
   );

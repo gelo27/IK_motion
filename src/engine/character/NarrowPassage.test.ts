@@ -37,3 +37,11 @@ test('gap below minimum clearance is blocked',()=>{
   assert.equal(sensor.active,false);
   assert.equal(sensor.blocked,true);
 });
+test('narrow passage squeeze is blocked when carrying a cube',()=>{
+  const sensor=new NarrowPassage();
+  const world=corridor(0.66);
+  sensor.update(world,new THREE.Vector3(0,0.9,-2.35),forward,forward,1,1/120,true);
+  assert.equal(sensor.active,false);
+  assert.equal(sensor.blocked,true);
+});
+

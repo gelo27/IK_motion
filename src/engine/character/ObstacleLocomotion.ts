@@ -73,7 +73,7 @@ export class ObstacleLocomotion {
     if(terrain.centerY < -9 || terrain.isStairAscent || terrain.isStairDescent || terrain.centerNormalY<0.985 || terrain.aheadNormalY<0.985 || this.action==='step-up')return null;
     const h=p.footSoleOffset/0.08;
     const floor=terrain.centerY;
-    const lift=swing?Math.max(0,Math.min((invalidSupport?0.08:0.22)*h,target.y-floor-p.footSoleOffset)):0;
+    const lift=swing?Math.max(0,Math.min((invalidSupport?0.08:0.62)*h,target.y-floor-p.footSoleOffset)):0;
     this.start.copy(target);
     this.pole.copy(fwd).addScaledVector(right,side*0.025);
     // Fast path: only search if the planned foot/leg is close to non-support geometry.

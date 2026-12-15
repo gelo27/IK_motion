@@ -352,9 +352,15 @@ export class HumanoidRig {
       const desiredYaw = speed > 0.25 ? Math.atan2(ragdoll.pelvis.vel.x, ragdoll.pelvis.vel.z) : ragdoll.facingYaw;
       const relative = Math.atan2(Math.sin(desiredYaw - ragdoll.facingYaw), Math.cos(desiredYaw - ragdoll.facingYaw));
       const targetYaw = ragdoll.facingYaw + THREE.MathUtils.clamp(relative, -0.65, 0.65);
-      const targetPitch = gait.wallClimb.active
-        ? (gait.wallClimb.targetPelvisVel.y < -0.1 ? -0.15 : 0.24)
-        : THREE.MathUtils.clamp(ragdoll.pelvis.vel.y * 0.025, -0.22, 0.22);
+      const targetPitch = gait.ladder.active
+        ? (gait.frameOutput.locomotionState === 'ladder_descend' || gait.frameOutput.locomotionState === 'ladder_mount_top'
+            ? -0.24
+            : gait.frameOutput.locomotionState === 'ladder_top_out'
+              ? 0.06
+              : 0.24)
+        : gait.wallClimb.active
+          ? (gait.wallClimb.targetPelvisVel.y < -0.1 ? -0.15 : 0.24)
+          : THREE.MathUtils.clamp(ragdoll.pelvis.vel.y * 0.025, -0.22, 0.22);
       if (!this.gazeInitialized || dt === 0) { this.gazeYaw = targetYaw; this.gazePitch = targetPitch; }
       this.gazeInitialized = true;
       const blend = 1 - Math.exp(-12 * dt);
@@ -378,12 +384,11 @@ export class HumanoidRig {
     const crawlBlend = gait.frameOutput.crawlBlend ?? 0;
     if (!ragdoll.ragdollMode) {
       if (crawlBlend > 0.05) {
-        const crouchBend = THREE.MathUtils.clamp(gait.crouchDepth / 0.6, 0, 1) * 0.65;
+        const crouchBend = THREE.MathUtils.clamp(gait.crouchPhase, 0, 1) * 0.48;
         const headPitch = THREE.MathUtils.lerp(crouchBend, gait.frameOutput.headPitch ?? 0, crawlBlend);
         this.headGroup.rotateX(headPitch);
-      } else if (gait.crouchDepth > 0.005) {
-        const bend = THREE.MathUtils.clamp(gait.crouchDepth / 0.6, 0, 1);
-        this.headGroup.rotateX(bend * 0.65);
+      } else if (gait.crouchPhase > 0.005) {
+        this.headGroup.rotateX(THREE.MathUtils.clamp(gait.crouchPhase, 0, 1) * 0.48);
       }
     }
 
@@ -439,7 +444,7 @@ export class HumanoidRig {
     );
 
     // Keep the heel/toe contact fixed while the boot rolls around it (disabled while crawling).
-    const flatFootGrounded = ragdoll.grounded && !ragdoll.ragdollMode && !gait.mantle.active && !gait.wallClimb.active && !out.ropeActive && crawlBlend < 0.35;
+    const flatFootGrounded = ragdoll.grounded && !ragdoll.ragdollMode && !gait.mantle.active && !gait.wallClimb.active && !gait.ladder.active && !out.ropeActive && crawlBlend < 0.35;
     this.orientFoot(this.lFootGroup, lFoot, gait.left, ragdoll.facingYaw, flatFootGrounded);
     this.orientFoot(this.rFootGroup, rFoot, gait.right, ragdoll.facingYaw, flatFootGrounded);
 

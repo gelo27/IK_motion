@@ -67,3 +67,35 @@ test('VerletRope closestPoint and samplePoint/Tangent stay consistent', () => {
   const tan = rope.sampleTangent(2.0, new THREE.Vector3());
   assert.ok(tan.y < -0.99, `Tangent should point downward along hanging rope, got (${tan.x}, ${tan.y}, ${tan.z})`);
 });
+
+test('VerletRope climb and sudden stop remain non-bouncy without vertical radial rebound', () => {
+  const anchor = new THREE.Vector3(0, 6, 0);
+  const rope = new VerletRope(anchor, 4.6, 25, 0.032);
+  rope.attachRider(3.6, new THREE.Vector3(0, 2.4, 0), new THREE.Vector3());
+
+  // Climb smoothly upward for 0.75s
+  for (let step = 0; step < 90; step++) {
+    rope.attachS = Math.max(0.8, rope.attachS - 1.45 / 120);
+    rope.step(1 / 120, 18.0);
+  }
+
+  // Stop climbing abruptly and measure radial distance drift and vertical velocity rebound
+  const stoppedS = rope.attachS;
+  let maxRadialError = 0;
+  let maxPostStopVelY = 0;
+  let minPostStopVelY = Infinity;
+
+  for (let step = 0; step < 60; step++) {
+    rope.step(1 / 120, 18.0);
+    const dist = rope.attachPos.distanceTo(anchor);
+    maxRadialError = Math.max(maxRadialError, Math.abs(dist - stoppedS));
+    if (step >= 4) {
+      maxPostStopVelY = Math.max(maxPostStopVelY, Math.abs(rope.attachVel.y));
+      minPostStopVelY = Math.min(minPostStopVelY, rope.attachVel.y);
+    }
+  }
+
+  assert.ok(maxRadialError < 0.01, `Expected negligible radial rope stretch/bounce after climb stop, got ${maxRadialError.toFixed(4)}m`);
+  assert.ok(maxPostStopVelY < 0.22, `Expected damped zero-bounce stop without vertical springiness, got |vy|=${maxPostStopVelY.toFixed(4)} m/s (min=${minPostStopVelY.toFixed(4)})`);
+});
+

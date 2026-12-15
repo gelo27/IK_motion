@@ -1,0 +1,332 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import {
+  createLadderDef,
+  getLadderWorldPoint,
+  injectLadderImpulse,
+  stepLadders,
+  type LadderDef,
+} from '../world/LadderBuilder';
+import { CollisionWorld } from '../world/CollisionWorld';
+import { DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
+import { GaitController, classifyTerrainProbe } from './GaitController';
+import { LadderLocomotion } from './LadderLocomotion';
+import { RagdollPhysics } from './RagdollPhysics';
+
+function makeArenaLadders(): LadderDef[] {
+  return [
+    createLadderDef({
+      id: 'vertical_steel',
+      kind: 'vertical_steel',
+      bottomCenter: new THREE.Vector3(-13.6, 0.02, -5.8),
+      topCenter: new THREE.Vector3(-13.6, 3.2, -5.8),
+      outHoriz: new THREE.Vector3(0, 0, 1),
+      width: 0.52,
+      rungSpacing: 0.3,
+      topDeckY: 3.2,
+      bottomFloorY: 0.02,
+      topExtensionHeight: 0.85,
+    }),
+    createLadderDef({
+      id: 'angled_aluminum',
+      kind: 'angled_aluminum',
+      bottomCenter: new THREE.Vector3(-18.0, 0.02, -5.12),
+      topCenter: new THREE.Vector3(-18.0, 2.4, -5.98),
+      outHoriz: new THREE.Vector3(0, 0, 1),
+      width: 0.5,
+      rungSpacing: 0.28,
+      topDeckY: 2.4,
+      bottomFloorY: 0.02,
+    }),
+    createLadderDef({
+      id: 'steep_ship',
+      kind: 'steep_ship',
+      bottomCenter: new THREE.Vector3(-21.6, 0.02, -4.88),
+      topCenter: new THREE.Vector3(-21.6, 2.0, -5.98),
+      outHoriz: new THREE.Vector3(0, 0, 1),
+      width: 0.62,
+      rungSpacing: 0.29,
+      topDeckY: 2.0,
+      bottomFloorY: 0.02,
+      hasSideHandrails: true,
+      handrailOutOffset: 0.62,
+    }),
+    createLadderDef({
+      id: 'rope_ladder',
+      kind: 'rope_ladder',
+      bottomCenter: new THREE.Vector3(-26.45, 0.22, -5.66),
+      topCenter: new THREE.Vector3(-26.45, 2.95, -5.66),
+      outHoriz: new THREE.Vector3(0, 0, 1),
+      width: 0.48,
+      rungSpacing: 0.32,
+      topDeckY: 2.95,
+      bottomFloorY: 0.02,
+      isFlexible: true,
+    }),
+  ];
+}
+
+test('createLadderDef builds 4 distinct ladders with valid right-handed coordinate frames', () => {
+  const ladders = makeArenaLadders();
+  assert.equal(ladders.length, 4);
+
+  const [vert, angled, ship, rope] = ladders;
+  assert.ok(vert.tiltRad < 0.02);
+  assert.ok(vert.topExtensionHeight > 0.8);
+  assert.ok(angled.tiltRad > 0.25 && angled.tiltRad < 0.45);
+  assert.ok(ship.tiltRad > 0.4 && ship.hasSideHandrails && ship.handrailOutOffset > 0.5);
+  assert.equal(rope.isFlexible, true);
+
+  for (const lad of ladders) {
+    assert.ok(lad.rungPositions.length >= 6);
+    // Ensure quaternion has unit length and finite world points
+    assert.ok(Math.abs(lad.baseQuat.length() - 1) < 1e-4);
+    const pMid = getLadderWorldPoint(lad, lad.length * 0.5, 0.2, 0.05, new THREE.Vector3());
+    assert.ok(Number.isFinite(pMid.x) && Number.isFinite(pMid.y) && Number.isFinite(pMid.z));
+  }
+});
+
+test('Bottom climb progresses up rungs and completes ladder_top_out cleanly onto deck across all ladder types', () => {
+  const ladders = makeArenaLadders();
+  const dt = 1 / 120;
+
+  for (const lad of ladders) {
+    const loco = new LadderLocomotion();
+    const startPelvis = lad.bottomCenter.clone().addScaledVector(lad.outHoriz, 0.45);
+    startPelvis.y = lad.bottomFloorY + DEFAULT_ANTHROPOMETRY.standingPelvisHeight;
+    const lFoot = startPelvis.clone().setY(lad.bottomFloorY + DEFAULT_ANTHROPOMETRY.footSoleOffset);
+    const rFoot = lFoot.clone();
+
+    const engaged = loco.tryEngage(
+      [lad],
+      startPelvis,
+      new THREE.Vector3(0, 0, -1),
+      lad.bottomFloorY,
+      true,
+      false,
+      1.0,
+      false,
+      false,
+      lad.climbFwd,
+      1.0,
+      Math.PI,
+      DEFAULT_ANTHROPOMETRY,
+      lFoot,
+      rFoot
+    );
+    assert.equal(engaged, true, `Should engage ${lad.id} from bottom`);
+    assert.equal(loco.phase, 'climbing');
+
+    // On steep_ship, hands should reach outer side handrails, farther out along outNormal than vertical_steel
+    loco.update(dt, DEFAULT_ANTHROPOMETRY, startPelvis, 1.0, 0);
+    if (lad.kind === 'steep_ship') {
+      assert.ok(Math.abs(loco.pose.lHandTarget.x - lad.bottomCenter.x) > lad.width * 0.45);
+    }
+
+    let sawTopOut = false;
+    let completedTopOut = false;
+    const curPelvis = loco.pose.targetPelvisPos.clone();
+
+    for (let step = 0; step < 650; step++) {
+      const res = loco.update(dt, DEFAULT_ANTHROPOMETRY, curPelvis, 1.0, 0);
+      curPelvis.copy(loco.pose.targetPelvisPos);
+      const curState: string = loco.pose.locomotionState;
+      if (curState === 'ladder_top_out') {
+        sawTopOut = true;
+      }
+      if (res.completedTopOut) {
+        completedTopOut = true;
+        break;
+      }
+    }
+
+    assert.equal(sawTopOut, true, `${lad.id} should enter ladder_top_out at top`);
+    assert.equal(completedTopOut, true, `${lad.id} should finish ladder_top_out cleanly`);
+    assert.equal(loco.active, false);
+    // Feet & pelvis end on top deck behind the edge (z < -6.00)
+    assert.ok(loco.pose.targetPelvisPos.y > lad.topDeckY + 0.7);
+    assert.ok(loco.pose.lFootTarget.z < -6.0, `${lad.id} left foot should land on top deck (got z=${loco.pose.lFootTarget.z})`);
+    assert.ok(loco.pose.rFootTarget.z < -6.0, `${lad.id} right foot should land on top deck (got z=${loco.pose.rFootTarget.z})`);
+  }
+});
+
+test('Top-entry mount (ladder_mount_top) turns 180 deg, mounts upper rungs, climbs down, and dismounts at bottom', () => {
+  const ladders = makeArenaLadders();
+  const dt = 1 / 120;
+
+  for (const lad of ladders) {
+    const loco = new LadderLocomotion();
+    // Stand on top platform behind edge facing +Z (outHoriz, yaw = 0) walking toward ladder drop
+    const startPelvis = lad.topCenter.clone().addScaledVector(lad.climbFwd, 0.55);
+    startPelvis.y = lad.topDeckY + DEFAULT_ANTHROPOMETRY.standingPelvisHeight;
+    const lFoot = startPelvis.clone().setY(lad.topDeckY + DEFAULT_ANTHROPOMETRY.footSoleOffset);
+    const rFoot = lFoot.clone();
+
+    const engaged = loco.tryEngage(
+      [lad],
+      startPelvis,
+      new THREE.Vector3(0, 0, 1.2),
+      lad.topDeckY,
+      true,
+      false,
+      1.0,
+      false,
+      false,
+      lad.outHoriz,
+      1.0,
+      0, // facing +Z away from platform toward drop
+      DEFAULT_ANTHROPOMETRY,
+      lFoot,
+      rFoot
+    );
+    assert.equal(engaged, true, `Should engage top-mount on ${lad.id}`);
+    assert.equal(loco.phase, 'mount_top');
+    assert.equal(loco.pose.locomotionState, 'ladder_mount_top');
+
+    const curPelvis = startPelvis.clone();
+    let transitionedToClimbing = false;
+    let sawDescendState = false;
+    let dismountedBottom = false;
+
+    for (let step = 0; step < 900; step++) {
+      // Once mount_top completes and enters climbing, hold down (-1) to descend
+      const curPhase: string = loco.phase;
+      const vertCmd = curPhase === 'mount_top' ? 0 : -1.0;
+      const res = loco.update(dt, DEFAULT_ANTHROPOMETRY, curPelvis, vertCmd, 0);
+      curPelvis.copy(loco.pose.targetPelvisPos);
+
+      assert.ok(
+        Number.isFinite(loco.pose.lHandTarget.y) && Number.isFinite(loco.pose.rFootTarget.y),
+        `Pose targets must remain finite on ${lad.id}`
+      );
+
+      const nextPhase: string = loco.phase;
+      const nextState: string = loco.pose.locomotionState;
+      if (nextPhase === 'climbing') {
+        transitionedToClimbing = true;
+      }
+      if (nextState === 'ladder_descend') {
+        sawDescendState = true;
+      }
+      if (res.dismountedBottom) {
+        dismountedBottom = true;
+        break;
+      }
+    }
+
+    assert.equal(transitionedToClimbing, true, `${lad.id} mount_top should hand off into climbing`);
+    assert.equal(sawDescendState, true, `${lad.id} should enter ladder_descend state`);
+    assert.equal(dismountedBottom, true, `${lad.id} should dismount cleanly at bottom`);
+    assert.ok(Math.abs(Math.sin(loco.currentYaw - Math.atan2(lad.climbFwd.x, lad.climbFwd.z))) < 0.05);
+    assert.ok(Math.abs(loco.pose.lFootTarget.y - (lad.bottomFloorY + DEFAULT_ANTHROPOMETRY.footSoleOffset)) < 0.05);
+  }
+});
+
+test('Rope ladder responds dynamically to impulses and jumpOff launches character away cleanly', () => {
+  const [, , , rope] = makeArenaLadders();
+  const loco = new LadderLocomotion();
+  const dt = 1 / 120;
+
+  const pBefore = getLadderWorldPoint(rope, rope.length * 0.4, 0, 0, new THREE.Vector3());
+  injectLadderImpulse(rope, -0.8, 0.35, -0.08);
+  for (let i = 0; i < 20; i++) {
+    stepLadders([rope], dt);
+  }
+  const pSwayed = getLadderWorldPoint(rope, rope.length * 0.4, 0, 0, new THREE.Vector3());
+  assert.ok(pSwayed.distanceTo(pBefore) > 0.05, 'Flexible rope ladder rungs should displace under sway impulse');
+
+  const startPelvis = rope.bottomCenter.clone().addScaledVector(rope.outHoriz, 0.45);
+  startPelvis.y = rope.bottomFloorY + DEFAULT_ANTHROPOMETRY.standingPelvisHeight;
+  const engaged = loco.tryEngage(
+    [rope],
+    startPelvis,
+    new THREE.Vector3(),
+    rope.bottomFloorY,
+    false,
+    false,
+    1.0,
+    false,
+    false,
+    rope.climbFwd,
+    1.0,
+    Math.PI,
+    DEFAULT_ANTHROPOMETRY,
+    startPelvis,
+    startPelvis
+  );
+  assert.equal(engaged, true);
+
+  const launchVel = new THREE.Vector3();
+  loco.jumpOff(launchVel);
+  assert.equal(loco.active, false);
+  assert.ok(launchVel.dot(rope.outHoriz) > 2.0, 'jumpOff should push character outward away from ladder');
+  assert.ok(launchVel.y > 4.5, 'jumpOff should provide upward impulse');
+});
+
+test('GaitController + RagdollPhysics integrate ladder climbing frame cleanly without NaN or collapse', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 60, 1.0, 60, 0, 0, 0, 'floor', 0.9);
+  const [vert] = makeArenaLadders();
+
+  const ragdoll = new RagdollPhysics();
+  const gait = new GaitController();
+  const dt = 1 / 120;
+
+  const startX = vert.bottomCenter.x;
+  const startZ = vert.bottomCenter.z + 0.45;
+  ragdoll.resetAt(startX, 0.02, startZ, Math.PI);
+  gait.resetAt(ragdoll.lFoot.pos, ragdoll.rFoot.pos, ragdoll.lKnee.pos, ragdoll.rKnee.pos);
+
+  const engaged = gait.ladder.tryEngage(
+    [vert],
+    ragdoll.pelvis.pos,
+    ragdoll.pelvis.vel,
+    0.02,
+    true,
+    false,
+    1.0,
+    false,
+    false,
+    vert.climbFwd,
+    1.0,
+    Math.PI,
+    ragdoll.anthropometry,
+    ragdoll.lFoot.pos,
+    ragdoll.rFoot.pos
+  );
+  assert.equal(engaged, true);
+
+  const terrain = classifyTerrainProbe(0.02, 0.02, 0.02, 1, 1);
+  const initialPelvisY = ragdoll.pelvis.pos.y;
+
+  for (let i = 0; i < 120; i++) {
+    gait.ladder.update(dt, ragdoll.anthropometry, ragdoll.pelvis.pos, 1.0, 0);
+    const out = gait.applyLadderPose(gait.ladder.pose, terrain, dt);
+    assert.equal(out.ladderActive, true);
+    assert.equal(out.locomotionState, 'ladder_climb');
+
+    ragdoll.applyActiveLocomotionForces(
+      dt,
+      18.0,
+      1.0,
+      0,
+      0,
+      out,
+      gait.left.targetPos,
+      gait.left.footVel,
+      gait.left.kneeTarget,
+      gait.left.kneeVel,
+      gait.right.targetPos,
+      gait.right.footVel,
+      gait.right.kneeTarget,
+      gait.right.kneeVel,
+      false,
+      false
+    );
+    ragdoll.integrateAndSolve(dt, 18.0, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, i * 8, undefined, true, true);
+  }
+
+  assert.ok(Number.isFinite(ragdoll.pelvis.pos.y));
+  assert.ok(ragdoll.pelvis.pos.y > initialPelvisY + 0.45, 'Physical pelvis should ascend ladder smoothly');
+});

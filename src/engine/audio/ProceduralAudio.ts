@@ -145,6 +145,72 @@ export class ProceduralAudio {
     src.start(now);
   }
 
+  public playCratePickup(massKg = 15): void {
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    const base = Math.max(85, 190 - massKg * 2.5);
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.45, now + 0.08);
+
+    gain.gain.setValueAtTime(0.075, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.095);
+  }
+
+  public playCrateDrop(massKg = 15): void {
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    const base = Math.max(60, 145 - massKg * 2.2);
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.11);
+
+    gain.gain.setValueAtTime(Math.min(0.16, 0.06 + massKg * 0.003), now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.125);
+  }
+
+  public playLadderRung(kind: 'vertical_steel' | 'angled_aluminum' | 'steep_ship' | 'rope_ladder', strength = 0.6): void {
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    const isMetal = kind === 'vertical_steel' || kind === 'angled_aluminum';
+    osc.type = isMetal ? 'triangle' : 'sine';
+    const baseFreq =
+      kind === 'vertical_steel'
+        ? 295 + Math.random() * 24
+        : kind === 'angled_aluminum'
+          ? 360 + Math.random() * 28
+          : kind === 'steep_ship'
+            ? 210 + Math.random() * 18
+            : 155 + Math.random() * 16;
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.42, now + 0.068);
+
+    const vol = Math.min(0.095, 0.055 * strength);
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
   public dispose(): void {
     if (this.ctx) {
       this.ctx.close().catch(() => {});

@@ -6,7 +6,6 @@ import type { RaycastHit } from '../types';
 import type { AnthropometryConfig } from './BiomechanicsConfig';
 
 export type StanceMode = 'stand' | 'crouch' | 'kneel_crawl' | 'prone_crawl';
-export type ManualStance = 'auto' | 'kneel_crawl' | 'prone_crawl';
 
 export interface CeilingClassification {
   stance: StanceMode;
@@ -56,13 +55,16 @@ const _footPos = new THREE.Vector3();
 const _handGoal = new THREE.Vector3();
 
 /**
- * Pure clearance classifier (unit-tested): maps overhead clearance above floor
- * into biomechanical stance modes (stand -> crouch -> kneel_crawl -> prone_crawl -> blocked).
+ * Pure clearance classifier (unit-tested):
+ * - Without active crouch (C), character always stays standing (never auto-crouches/auto-crawls).
+ * - With active crouch (C), character crouches in open air and transitions into kneel/prone crawl
+ *   ONLY when overhead clearance directly over the character requires it.
  */
 export function classifyCeilingStance(
   clearance: number,
   p: AnthropometryConfig,
-  manualStance: ManualStance = 'auto'
+  crouchActive = false,
+  carrying = false
 ): CeilingClassification {
   const standingHeight = p.standingPelvisHeight + p.spineLen + p.neckLen + 0.218;
   const scale = standingHeight / 1.85;
@@ -71,37 +73,37 @@ export function classifyCeilingStance(
   const minKneelClearance = 0.78 * scale;
   const minProneClearance = 0.40 * scale;
 
-  let clearanceStance: StanceMode = 'stand';
-  let blocked = false;
-
-  if (clearance < minProneClearance) {
-    clearanceStance = 'prone_crawl';
-    blocked = true;
-  } else if (clearance < minKneelClearance) {
-    clearanceStance = 'prone_crawl';
-  } else if (clearance < minCrouchClearance) {
-    clearanceStance = 'kneel_crawl';
-  } else if (clearance < standingHeight - 0.02 * scale) {
-    clearanceStance = 'crouch';
+  if (carrying) {
+    const blocked = clearance < minCrouchClearance;
+    if (!crouchActive) {
+      return { stance: 'stand', crouchDepth: 0, blocked };
+    }
+    return {
+      stance: 'crouch',
+      crouchDepth: 0.42 * scale,
+      blocked,
+    };
   }
 
-  let stance: StanceMode = clearanceStance;
-  if (manualStance === 'prone_crawl') {
+  const blocked = clearance < minProneClearance;
+  if (!crouchActive) {
+    return { stance: 'stand', crouchDepth: 0, blocked };
+  }
+
+  let stance: StanceMode = 'crouch';
+  if (clearance < minKneelClearance) {
     stance = 'prone_crawl';
-  } else if (manualStance === 'kneel_crawl') {
-    stance = clearanceStance === 'prone_crawl' ? 'prone_crawl' : 'kneel_crawl';
+  } else if (clearance < minCrouchClearance) {
+    stance = 'kneel_crawl';
   }
 
-  const crouchDepth =
-    stance === 'crouch'
-      ? THREE.MathUtils.clamp(standingHeight - clearance, 0, standingHeight - minCrouchClearance)
-      : 0;
-
+  const crouchDepth = stance === 'crouch' ? 0.60 * scale : 0;
   return { stance, crouchDepth, blocked };
 }
 
 export class CrawlLocomotion {
-  public manualStance: ManualStance = 'auto';
+  public crouchRequested = false;
+  public wasUnderCeiling = false;
   public targetStance: StanceMode = 'stand';
   public kneelBlend = 0;
   public proneBlend = 0;
@@ -147,7 +149,8 @@ export class CrawlLocomotion {
   }
 
   public reset(): void {
-    this.manualStance = 'auto';
+    this.crouchRequested = false;
+    this.wasUnderCeiling = false;
     this.targetStance = 'stand';
     this.kneelBlend = 0;
     this.proneBlend = 0;

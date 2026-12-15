@@ -1,13 +1,16 @@
 import * as THREE from 'three';
 import type { OBBCollider, TeleportId } from '../types';
 import type { CollisionWorld } from './CollisionWorld';
+import { buildLadderVisuals, createLadderDef, type LadderDef } from './LadderBuilder';
 import { VerletRope } from './VerletRope';
 import { RopeMesh } from './RopeMesh';
 
 export interface DynamicCrate {
   pos: THREE.Vector3;
   vel: THREE.Vector3;
+  quat: THREE.Quaternion;
   half: number;
+  massKg: number;
   mesh: THREE.Mesh;
 }
 
@@ -37,6 +40,7 @@ export const ARENA_TELEPORTS: Record<TeleportId, ArenaTeleport> = {
   beam: { x: 7.4, y: 0.72, z: 3.4, yaw: 0 },
   parkour: { x: 11.5, y: 0.02, z: -2.0, yaw: 0 },
   climb: { x: 0, y: 0.02, z: 12.2, yaw: 0 },
+  ladder: { x: -18.0, y: 0.02, z: -2.0, yaw: Math.PI },
   rope: { x: 13.5, y: 0.02, z: -6.2, yaw: Math.PI },
   squeeze: { x: 12, y: 0.02, z: 10.0, yaw: 0 },
   ceiling: { x: -12, y: 0.02, z: 2.0, yaw: 0 },
@@ -116,6 +120,7 @@ export class ArenaBuilder {
   public sweeperAngle = 0;
   public rope: VerletRope;
   public ropeMesh: RopeMesh;
+  public ladders: LadderDef[] = [];
 
   private scene: THREE.Scene;
   private world: CollisionWorld;
@@ -327,11 +332,17 @@ export class ArenaBuilder {
     });
 
     // 8. Dynamic Crates & Ball Setup
-    this.crateGeo = new THREE.BoxGeometry(0.7, 0.7, 0.7);
+    this.crateGeo = new THREE.BoxGeometry(1, 1, 1);
     this.geometries.push(this.crateGeo);
     this.crateMats = [
-      new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.62, metalness: 0.05 }),
-      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.55, metalness: 0.08 }),
+      // Light composite (8 kg)
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.45, metalness: 0.14 }),
+      // Medium-light pine (14 kg)
+      new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.65, metalness: 0.05, bumpMap: woodBump, bumpScale: 0.015 }),
+      // Medium oak/amber (18 kg)
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.58, metalness: 0.08, bumpMap: woodBump, bumpScale: 0.018 }),
+      // Heavy steel-reinforced iron cube (30 kg)
+      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.38, metalness: 0.62 }),
     ];
     this.materials.push(...this.crateMats);
 
@@ -420,6 +431,106 @@ export class ArenaBuilder {
     // Verlet Rope instance & braided procedural mesh
     this.rope = new VerletRope(new THREE.Vector3(13.5, 5.38, -9.0), 4.92, 27, 0.036);
     this.ropeMesh = new RopeMesh(this.scene, this.rope, maxAnisotropy);
+
+    // 11. Multi-Ladder Biomechanics Complex (4 distinct ladders + connected sky-decks at x = -13.6..-26.45, z = -7.6)
+    const deckConfigs: Array<{ x: number; topY: number; mat: THREE.Material }> = [
+      { x: -13.6, topY: 3.20, mat: gantrySteelMat },
+      { x: -18.0, topY: 2.40, mat: woodMat },
+      { x: -21.6, topY: 2.00, mat: stoneMatA },
+      { x: -26.45, topY: 2.95, mat: beamMat },
+    ];
+    for (const dc of deckConfigs) {
+      this.addObstacle(dc.x, dc.topY * 0.5, -7.6, 2.6, dc.topY, 3.2, dc.mat, 0, 0, 0, 'stone', 0.92);
+      const lipStrip = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.92, 0.025, 0.08)), stairEdgeMat);
+      lipStrip.position.set(dc.x, dc.topY + 0.006, -6.02);
+      this.scene.add(lipStrip);
+    }
+
+    // Connecting stairs between Deck A (3.20) -> Deck B (2.40) -> Deck C (2.00) -> Deck D (2.95)
+    for (let i = 0; i < 4; i++) {
+      const h = 3.00 - i * 0.20;
+      const sx = -15.125 - i * 0.45;
+      this.addObstacle(sx, h * 0.5, -7.6, 0.45, h, 2.4, i % 2 === 0 ? stairMatA : stairMatB, 0, 0, 0, 'stairs', 0.92);
+    }
+    for (let i = 0; i < 2; i++) {
+      const h = 2.20 - i * 0.20;
+      const sx = -19.55 - i * 0.50;
+      this.addObstacle(sx, h * 0.5, -7.6, 0.50, h, 2.4, i % 2 === 0 ? stairMatA : stairMatB, 0, 0, 0, 'stairs', 0.92);
+    }
+    for (let i = 0; i < 5; i++) {
+      const h = 2.19 + i * 0.19;
+      const sx = -23.125 - i * 0.45;
+      this.addObstacle(sx, h * 0.5, -7.6, 0.45, h, 2.4, i % 2 === 0 ? stairMatA : stairMatB, 0, 0, 0, 'stairs', 0.92);
+    }
+
+    const ladderSpecs = [
+      // 1) Vertical industrial steel ladder with safety top extension rails
+      createLadderDef({
+        id: 'vertical_steel',
+        kind: 'vertical_steel',
+        bottomCenter: new THREE.Vector3(-13.6, 0.02, -5.80),
+        topCenter: new THREE.Vector3(-13.6, 3.20, -5.80),
+        outHoriz: new THREE.Vector3(0, 0, 1),
+        width: 0.52,
+        rungSpacing: 0.30,
+        topDeckY: 3.20,
+        bottomFloorY: 0.02,
+        topExtensionHeight: 0.85,
+      }),
+      // 2) Angled leaning aluminum ladder (~20 deg lean)
+      createLadderDef({
+        id: 'angled_aluminum',
+        kind: 'angled_aluminum',
+        bottomCenter: new THREE.Vector3(-18.0, 0.02, -5.12),
+        topCenter: new THREE.Vector3(-18.0, 2.40, -5.98),
+        outHoriz: new THREE.Vector3(0, 0, 1),
+        width: 0.50,
+        rungSpacing: 0.28,
+        topDeckY: 2.40,
+        bottomFloorY: 0.02,
+      }),
+      // 3) Steep ship companionway ladder (~29 deg lean) with flat treads & twin handrails
+      createLadderDef({
+        id: 'steep_ship',
+        kind: 'steep_ship',
+        bottomCenter: new THREE.Vector3(-21.6, 0.02, -4.88),
+        topCenter: new THREE.Vector3(-21.6, 2.00, -5.98),
+        outHoriz: new THREE.Vector3(0, 0, 1),
+        width: 0.62,
+        rungSpacing: 0.29,
+        topDeckY: 2.00,
+        bottomFloorY: 0.02,
+        hasSideHandrails: true,
+        handrailOutOffset: 0.62,
+      }),
+      // 4) Hanging flexible rope ladder with wooden rungs & physical sway
+      createLadderDef({
+        id: 'rope_ladder',
+        kind: 'rope_ladder',
+        bottomCenter: new THREE.Vector3(-26.45, 0.22, -5.66),
+        topCenter: new THREE.Vector3(-26.45, 2.95, -5.66),
+        outHoriz: new THREE.Vector3(0, 0, 1),
+        width: 0.48,
+        rungSpacing: 0.32,
+        topDeckY: 2.95,
+        bottomFloorY: 0.02,
+        isFlexible: true,
+      }),
+    ];
+
+    const entryPadGeo = this.trackGeo(new THREE.BoxGeometry(0.95, 0.018, 0.85));
+    for (const lad of ladderSpecs) {
+      this.ladders.push(lad);
+      const vis = buildLadderVisuals(lad);
+      this.geometries.push(...vis.geometries);
+      this.materials.push(...vis.materials);
+      this.scene.add(vis.group);
+
+      const pad = new THREE.Mesh(entryPadGeo, stairEdgeMat);
+      pad.position.set(lad.bottomCenter.x, 0.011, lad.bottomCenter.z + 0.45);
+      pad.receiveShadow = true;
+      this.scene.add(pad);
+    }
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -461,22 +572,25 @@ export class ArenaBuilder {
     }
     this.crates.length = 0;
 
-    const positions: Array<[number, number, number]> = [
-      [-2.1, 0.4, 2.1],
-      [2.5, 0.4, 1.8],
-      [0.4, 0.4, 2.9],
-      [2.5, 1.15, 1.8],
+    const specs: Array<{ x: number; y: number; z: number; half: number; massKg: number; matIdx: number }> = [
+      { x: -1.45, y: 0.21, z: 2.0, half: 0.19, massKg: 8, matIdx: 0 },
+      { x: -2.35, y: 0.23, z: 1.5, half: 0.21, massKg: 14, matIdx: 1 },
+      { x: 0.45, y: 0.25, z: 2.45, half: 0.23, massKg: 18, matIdx: 2 },
+      { x: 2.05, y: 0.29, z: 1.95, half: 0.27, massKg: 30, matIdx: 3 },
     ];
-    positions.forEach(([x, y, z], i) => {
-      const mesh = new THREE.Mesh(this.crateGeo, this.crateMats[i === 3 ? 1 : 0]);
+    specs.forEach((s) => {
+      const mesh = new THREE.Mesh(this.crateGeo, this.crateMats[s.matIdx]);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      mesh.position.set(x, y, z);
+      mesh.position.set(s.x, s.y, s.z);
+      mesh.scale.setScalar(s.half * 2);
       this.scene.add(mesh);
       this.crates.push({
-        pos: new THREE.Vector3(x, y, z),
+        pos: new THREE.Vector3(s.x, s.y, s.z),
         vel: new THREE.Vector3(),
-        half: 0.35,
+        quat: new THREE.Quaternion(),
+        half: s.half,
+        massKg: s.massKg,
         mesh,
       });
     });

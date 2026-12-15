@@ -40,6 +40,7 @@ export class VerletRope {
   public readonly footGripPos = new THREE.Vector3();
   public taut = false;
   public tension = 0;
+  private prevAttachS = 2.0;
 
   constructor(
     anchor: THREE.Vector3,
@@ -73,6 +74,7 @@ export class VerletRope {
     this.footGripActive = false;
     this.taut = false;
     this.tension = 0;
+    this.prevAttachS = this.attachS;
     this.pumpAccel.set(0, 0, 0);
     this.attachVel.set(0, 0, 0);
     for (let i = 0; i < this.nodeCount; i++) {
@@ -89,10 +91,11 @@ export class VerletRope {
    * Attaches a heavy rider (e.g. human character) at arc-length s along the rope,
    * preserving incoming linear momentum into both the rider and adjacent rope nodes.
    */
-  public attachRider(s: number, initialPos: THREE.Vector3, initialVel: THREE.Vector3, subDt = 1 / 240): void {
+  public attachRider(s: number, initialPos: THREE.Vector3, initialVel: THREE.Vector3, subDt = 1 / 480): void {
     const clampedS = THREE.MathUtils.clamp(s, 0.72, this.totalLength - 0.38);
     this.attached = true;
     this.attachS = clampedS;
+    this.prevAttachS = clampedS;
 
     // Start attachPos near the closest valid point on the tether sphere so initial catch feels crisp
     _diff.copy(initialPos).sub(this.anchor);
@@ -120,8 +123,8 @@ export class VerletRope {
     this.attachPrevPos.copy(this.attachPos).addScaledVector(this.attachVel, -subDt);
     this.pumpAccel.set(0, 0, 0);
 
-    // Impart a fraction of grab momentum into nearby rope nodes for visible whip
-    this.applyImpulseAt(clampedS, _corr.copy(this.attachVel).multiplyScalar(0.18));
+    // Impart a gentle fraction of grab momentum into nearby rope nodes without excessive whip
+    this.applyImpulseAt(clampedS, _corr.copy(this.attachVel).multiplyScalar(0.10));
   }
 
   public setFootGrip(s: number, worldPos: THREE.Vector3): void {
@@ -173,12 +176,36 @@ export class VerletRope {
     }
   }
 
-  public step(dt: number, gravity: number, world?: CollisionWorld, airDrag = 0.55): void {
-    const substeps = 2;
+  public step(dt: number, gravity: number, world?: CollisionWorld, airDrag = 1.05): void {
+    // Compensate attachPos & attachPrevPos for climb/descent arc-length changes so climbing
+    // does not inject artificial radial velocity or bungee rebound when stopping.
+    if (this.attached) {
+      const deltaS = this.attachS - this.prevAttachS;
+      this.prevAttachS = this.attachS;
+      if (Math.abs(deltaS) > 1e-6) {
+        _diff.copy(this.attachPos).sub(this.anchor);
+        const distNow = _diff.length();
+        if (distNow > 1e-5) {
+          _diff.divideScalar(distNow);
+          if (this.taut || distNow >= this.attachS * 0.96) {
+            this.attachPos.addScaledVector(_diff, deltaS);
+            this.attachPrevPos.addScaledVector(_diff, deltaS);
+          }
+          // Remove residual radial velocity along the rope axis so climbing/sliding stays dead-steady
+          _corr.copy(this.attachPos).sub(this.attachPrevPos);
+          const radStep = _corr.dot(_diff);
+          if (Math.abs(radStep) > 1e-6) {
+            this.attachPrevPos.addScaledVector(_diff, radStep * 0.85);
+          }
+        }
+      }
+    }
+
+    const substeps = 4;
     const subDt = dt / substeps;
     const subDtSq = subDt * subDt;
     const damp = Math.max(0, 1 - airDrag * subDt);
-    const riderDamp = Math.max(0, 1 - 0.24 * subDt);
+    const riderDamp = Math.max(0, 1 - 0.18 * subDt);
 
     for (let stepIdx = 0; stepIdx < substeps; stepIdx++) {
       // 1. Verlet integration for all free nodes
@@ -214,6 +241,12 @@ export class VerletRope {
           const stretch = dist - this.attachS;
           _diff.divideScalar(dist);
           this.attachPos.copy(this.anchor).addScaledVector(_diff, this.attachS);
+          // Damp outward/rebound radial velocity on the tether sphere so catches & stops don't bounce
+          _corr.copy(this.attachPos).sub(this.attachPrevPos);
+          const radVelStep = _corr.dot(_diff);
+          if (radVelStep < 0) {
+            this.attachPrevPos.addScaledVector(_diff, radVelStep * 0.75);
+          }
           this.taut = true;
           this.tension = THREE.MathUtils.clamp(stretch / Math.max(0.002, gravity * subDtSq), 0.2, 2.5);
         } else {
@@ -238,35 +271,26 @@ export class VerletRope {
       const f1 = Math.min(this.nodeCount - 1, f0 + 1);
       const ff = uFoot - f0;
 
-      const iterations = 18;
+      const iterations = 24;
       for (let iter = 0; iter < iterations; iter++) {
         this.nodes[0].pos.copy(this.anchor);
 
         if (this.attached) {
-          // Couple the two straddling rope nodes tightly to the heavy character grip point
+          // Couple the two straddling rope nodes tightly to the heavy character grip point (one-way, no springy back-tug)
           const n0 = this.nodes[k0];
           const n1 = this.nodes[k1];
           _proj.lerpVectors(n0.pos, n1.pos, kf);
           _corr.copy(this.attachPos).sub(_proj);
-          if (n0.invMass > 0) n0.pos.addScaledVector(_corr, (1 - kf) * 0.92);
-          if (n1.invMass > 0) n1.pos.addScaledVector(_corr, kf * 0.92);
-          // Tiny reciprocal tug from rope tail onto rider (ratio ~0.015)
-          this.attachPos.addScaledVector(_corr, -0.012);
-          if (this.taut) {
-            _diff.copy(this.attachPos).sub(this.anchor);
-            const d = _diff.length();
-            if (d > this.attachS && d > 1e-6) {
-              this.attachPos.copy(this.anchor).addScaledVector(_diff, this.attachS / d);
-            }
-          }
+          if (n0.invMass > 0) n0.pos.addScaledVector(_corr, (1 - kf) * 0.94);
+          if (n1.invMass > 0) n1.pos.addScaledVector(_corr, kf * 0.94);
 
           if (footCoupled) {
             const fn0 = this.nodes[f0];
             const fn1 = this.nodes[f1];
             _proj.lerpVectors(fn0.pos, fn1.pos, ff);
             _corr.copy(this.footGripPos).sub(_proj);
-            if (fn0.invMass > 0) fn0.pos.addScaledVector(_corr, (1 - ff) * 0.78);
-            if (fn1.invMass > 0) fn1.pos.addScaledVector(_corr, ff * 0.78);
+            if (fn0.invMass > 0) fn0.pos.addScaledVector(_corr, (1 - ff) * 0.36);
+            if (fn1.invMass > 0) fn1.pos.addScaledVector(_corr, ff * 0.36);
           }
         }
 
@@ -287,7 +311,7 @@ export class VerletRope {
           b.pos.addScaledVector(_diff, -error * wB);
         }
 
-        // Mild skip-1 bending resistance so rope curves cleanly without sharp kinks
+        // Mild skip-1 bending resistance so rope curves cleanly without sharp kinks or bounce
         if (iter % 2 === 0) {
           const bendMax = this.segmentLength * 1.94;
           for (let i = 0; i < this.nodeCount - 2; i++) {
@@ -298,7 +322,7 @@ export class VerletRope {
             if (d > 1e-5 && d < bendMax) {
               const invSum = a.invMass + c.invMass;
               if (invSum <= 0) continue;
-              const push = ((d - bendMax) / d) * 0.045;
+              const push = ((d - bendMax) / d) * 0.018;
               a.pos.addScaledVector(_diff, push * (a.invMass / invSum));
               c.pos.addScaledVector(_diff, -push * (c.invMass / invSum));
             }

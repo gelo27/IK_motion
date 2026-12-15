@@ -15,6 +15,7 @@ const INITIAL_PARAMS: SimulationParams = {
   quality: 'auto',
   soundEnabled: true,
   sweeperEnabled: false,
+  runStyle: 'athletic',
 };
 
 export default function App() {
@@ -30,7 +31,10 @@ export default function App() {
     fps: 60,
     ragdollActive: false,
     sweeperEnabled: false,
-    manualStance: 'auto',
+    crouchActive: false,
+    carriedMassKg: undefined,
+    nearbyCrateMassKg: undefined,
+    jumpBlocked: false,
   });
 
   useEffect(() => {
@@ -68,8 +72,12 @@ export default function App() {
     engineRef.current?.triggerJump();
   }, []);
 
-  const handleToggleCrawlStance = useCallback((stance: 'kneel_crawl' | 'prone_crawl') => {
-    engineRef.current?.toggleCrawlStance(stance);
+  const handleToggleCrouch = useCallback(() => {
+    engineRef.current?.toggleCrouch();
+  }, []);
+
+  const handleToggleCarry = useCallback(() => {
+    engineRef.current?.toggleCarryCrate();
   }, []);
 
   const handleToggleRagdoll = useCallback(() => {
@@ -87,8 +95,9 @@ export default function App() {
   return (
     <main
       data-state={telemetry.state}
-      data-stance={telemetry.manualStance ?? 'auto'}
+      data-stance={telemetry.crouchActive ? 'crouch' : 'auto'}
       data-ragdoll={telemetry.ragdollActive ? 'true' : 'false'}
+      data-carry={telemetry.carriedMassKg !== undefined ? String(telemetry.carriedMassKg) : 'none'}
       className="relative w-full h-full overflow-hidden bg-[#090d16]"
     >
       <div
@@ -101,11 +110,15 @@ export default function App() {
       <ControlDock
         params={params}
         ragdollActive={telemetry.ragdollActive}
-        manualStance={telemetry.manualStance ?? 'auto'}
+        crouchActive={telemetry.crouchActive ?? false}
+        carriedMassKg={telemetry.carriedMassKg}
+        nearbyCrateMassKg={telemetry.nearbyCrateMassKg}
+        jumpBlocked={telemetry.jumpBlocked ?? false}
         onUpdateParams={handleUpdateParams}
         onTeleport={handleTeleport}
         onJump={handleJump}
-        onToggleCrawlStance={handleToggleCrawlStance}
+        onToggleCrouch={handleToggleCrouch}
+        onToggleCarry={handleToggleCarry}
         onToggleRagdoll={handleToggleRagdoll}
         onThrowBall={handleThrowBall}
         onResetProps={handleResetProps}

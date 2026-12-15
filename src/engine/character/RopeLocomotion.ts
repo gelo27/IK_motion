@@ -62,6 +62,7 @@ export class RopeLocomotion {
   public lastHandStepSign = 1;
   private pumpHoldTime = 0;
   private readonly lastPumpDir = new THREE.Vector3();
+  private readonly smoothedRopeUp = new THREE.Vector3(0, 1, 0);
 
   public readonly pose: RopeFramePose = {
     active: false,
@@ -97,6 +98,7 @@ export class RopeLocomotion {
     this.swingBlend = 0;
     this.pumpHoldTime = 0;
     this.lastPumpDir.set(0, 0, 0);
+    this.smoothedRopeUp.set(0, 1, 0);
     this.pose.active = false;
     this.pose.isClimbing = false;
     this.pose.isDescending = false;
@@ -175,6 +177,9 @@ export class RopeLocomotion {
     }
 
     rope.attachRider(initialS, grabPoint, pelvisVel);
+    this.smoothedRopeUp.subVectors(rope.anchor, rope.attachPos);
+    if (this.smoothedRopeUp.lengthSq() > 1e-5) this.smoothedRopeUp.normalize();
+    else this.smoothedRopeUp.set(0, 1, 0);
     this.pose.active = true;
     this.pose.targetYaw = this.currentYaw;
     this.pose.targetPelvisPos.copy(pelvisPos);
@@ -211,6 +216,18 @@ export class RopeLocomotion {
       }
     }
 
+    // Compute smooth pendulum chord direction before climb impulses so recoil uses current orientation
+    _ropeUp.subVectors(rope.anchor, rope.attachPos);
+    const upLen = _ropeUp.length();
+    if (upLen > 1e-4) _ropeUp.divideScalar(upLen);
+    else _ropeUp.set(0, 1, 0);
+
+    _bodyFwd.set(Math.sin(this.currentYaw), 0, Math.cos(this.currentYaw));
+    _bodyFwd.addScaledVector(_ropeUp, -_bodyFwd.dot(_ropeUp));
+    if (_bodyFwd.lengthSq() < 1e-6) _bodyFwd.set(0, 0, 1);
+    else _bodyFwd.normalize();
+    _bodyRight.crossVectors(_ropeUp, _bodyFwd).normalize();
+
     const prevS = rope.attachS;
     rope.attachS = THREE.MathUtils.clamp(rope.attachS - climbSpeed * dt, 0.78, rope.totalLength - 0.42);
     const actualClimbRate = (prevS - rope.attachS) / Math.max(1e-4, dt);
@@ -227,21 +244,17 @@ export class RopeLocomotion {
         this.lastHandStepSign = nextCycle % 2 === 0 ? 1 : -1;
         if (isClimbingUp) {
           climbStrokeSound = true;
-          _recoil.copy(_bodyRight).multiplyScalar(this.lastHandStepSign * 0.45).addScaledVector(_bodyFwd, -0.35);
+          _recoil.copy(_bodyRight).multiplyScalar(this.lastHandStepSign * 0.14).addScaledVector(_bodyFwd, -0.10);
           rope.applyImpulseAt(rope.attachS, _recoil);
         } else {
           slideBrakeSound = true;
-          _recoil.copy(_bodyRight).multiplyScalar(this.lastHandStepSign * 0.16).addScaledVector(_bodyFwd, 0.18);
+          _recoil.copy(_bodyRight).multiplyScalar(this.lastHandStepSign * 0.06).addScaledVector(_bodyFwd, 0.06);
           rope.applyImpulseAt(rope.attachS, _recoil);
         }
       }
     }
 
     // 2. Realistic pendulum swing pumping: modest body-kick initiation + strong phase-resonant boost
-    _ropeUp.subVectors(rope.anchor, rope.attachPos);
-    const upLen = _ropeUp.length();
-    if (upLen > 1e-4) _ropeUp.divideScalar(upLen);
-    else _ropeUp.set(0, 1, 0);
 
     const swingAngle = rope.getSwingAngleRad();
     const angleLimitFactor = 1 - THREE.MathUtils.smoothstep(swingAngle, 0.58, 1.08);
@@ -298,9 +311,19 @@ export class RopeLocomotion {
     // 4. Step Verlet rope + coupled rider particle
     rope.step(dt, gravity, world);
 
-    // 4. Construct anatomical body frame around rope grip
-    rope.sampleTangent(rope.attachS, _ropeTan); // points down
-    _ropeUp.copy(_ropeTan).negate();           // points up toward anchor
+    // 4. Construct stable anatomical body frame around the global upper pendulum chord
+    // (avoiding single-segment kinks that would whip the pelvis and feet in a feedback loop)
+    _ropeUp.subVectors(rope.anchor, rope.attachPos);
+    const postUpLen = _ropeUp.length();
+    if (postUpLen > 1e-4) _ropeUp.divideScalar(postUpLen);
+    else _ropeUp.set(0, 1, 0);
+
+    rope.sampleTangent(Math.max(0.2, rope.attachS - 0.15), _ropeTan);
+    _ropeUp.multiplyScalar(0.88).addScaledVector(_ropeTan, -0.12).normalize();
+    const smoothLerp = 1 - Math.exp(-18 * dt);
+    this.smoothedRopeUp.lerp(_ropeUp, smoothLerp).normalize();
+    _ropeUp.copy(this.smoothedRopeUp);
+    _ropeTan.copy(_ropeUp).negate();
 
     // Orient facing yaw smoothly toward active swing motion when swinging strongly, else keep facing rope
     const horizVelSq = rope.attachVel.x * rope.attachVel.x + rope.attachVel.z * rope.attachVel.z;
