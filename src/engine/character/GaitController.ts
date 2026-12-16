@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { GroundTransitions } from './GroundTransitions';
 import { CrawlLocomotion, classifyCeilingStance } from './CrawlLocomotion';
 import { NarrowPassage } from './NarrowPassage';
 import { ObstacleLocomotion } from './ObstacleLocomotion';
@@ -372,7 +371,6 @@ function makeFootState(side: -1 | 1): FootGaitState {
 }
 
 export class GaitController {
-  public readonly transition = new GroundTransitions();
   public readonly crawl = new CrawlLocomotion();
   public readonly narrowPassage = new NarrowPassage();
   public readonly obstacles = new ObstacleLocomotion();
@@ -630,7 +628,8 @@ export class GaitController {
       foot.yaw = pose.targetYaw;
       foot.yawInitialized = true;
       foot.pitch = dampValue(foot.pitch, pose.footPitch, 14, dt);
-      foot.roll = dampValue(foot.roll, pose.footRoll, 14, dt);
+      const targetRoll = (foot.side < 0 ? pose.lFootRoll : pose.rFootRoll) || pose.footRoll;
+      foot.roll = dampValue(foot.roll, targetRoll, 14, dt);
       foot.pivotPitch = 0;
       foot.targetPos.copy(target);
       foot.kneeTarget.copy(knee);
@@ -653,7 +652,6 @@ export class GaitController {
     this.strideWeight = 0;
     this.supportLean = 0;
     this.crouchDepth = 0;
-    this.transition.reset();
     this.crouchPhase = 0;
     this.crawl.reset();
     this.ceilingClearance = Infinity;
@@ -1341,18 +1339,13 @@ export class GaitController {
 
     const landingCurve = evaluateLandingCurve(landingTier, landingProgress);
     const activeLandBrace = landingTier >= 2 && landingProgress < 0.56 && !isStumbling && horizSpeed < 1.1;
-    const tr = this.transition;
-    if (!grounded || ragdollMode || narrow || this.crawl.isCrawling || this.crouchPhase > 0.18 ||
-        activeLandBrace || this.obstacles.action !== 'none') tr.reset(moveMag > 0.08);
-    const stepping = tr.state === 'turn_in_place' || tr.state === 'stop' || tr.state === 'hard_stop';
-    const hardStop = tr.state === 'hard_stop';
     // Step in place when yaw has displaced the hips relative to planted feet.
-    const turnInPlace = tr.state === 'turn_in_place' || !stepping && grounded && !ragdollMode && moveMag <= 0.08 && horizSpeed < 0.35 &&
+    const turnInPlace = grounded && !ragdollMode && moveMag <= 0.08 && horizSpeed < 0.35 &&
       (Math.abs(turnRate) > 0.45 ||
        Math.max(Math.hypot(lHip.x - this.left.plantedPos.x, lHip.z - this.left.plantedPos.z),
                 Math.hypot(rHip.x - this.right.plantedPos.x, rHip.z - this.right.plantedPos.z)) > 0.16);
-    const targetStrideW = !stepping && (moveMag > 0.08 || isStumbling || turnInPlace) && !activeLandBrace ? 1.0 : 0.0;
-    this.strideWeight = dampValue(this.strideWeight, targetStrideW, stepping ? 13 : isStumbling ? 14 : 8.5, dt);
+    const targetStrideW = (moveMag > 0.08 || isStumbling || turnInPlace) && !activeLandBrace ? 1.0 : 0.0;
+    this.strideWeight = dampValue(this.strideWeight, targetStrideW, isStumbling ? 14 : 8.5, dt);
 
     // Smooth biomechanical Walk -> Run transition (blocked while carrying a cube; subdued on stairs & slopes)
     const paceScale = Math.sqrt((this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86);
@@ -1361,7 +1354,7 @@ export class GaitController {
     const climbDamp = terrain.isStairAscent || terrain.isStairDescent ? 0.18 : terrain.isSlope ? 0.45 : 1.0;
     this.runBlend = dampValue(this.runBlend, (isCarrying ? 0 : targetRunBlend) * (1 - this.narrowBlend) * climbDamp * (1 - Math.min(1, this.crouchDepth * 4)), 8, dt);
     this.dynRunBlend = dampValue(this.dynRunBlend, params.runStyle === 'dynamic' ? 1 : 0, 10, dt);
-    const dynRun = stepping ? 0 : this.runBlend * this.dynRunBlend;
+    const dynRun = this.runBlend * this.dynRunBlend;
 
     const runStanceRatio = THREE.MathUtils.lerp(0.40, 0.29, this.dynRunBlend);
     const baseStanceRatio = narrow ? 0.72 : turnInPlace ? 0.65 : THREE.MathUtils.lerp(0.58, runStanceRatio, this.runBlend);
@@ -1395,13 +1388,7 @@ export class GaitController {
         ? THREE.MathUtils.clamp(exactFreq * 1.15, 1.35, 2.35)
         : Math.max(1.10, exactFreq);
 
-    if (stepping) {
-      strideHalf = 0;
-      this.cycle = (tr.firstSide < 0 ? 0.5 : 0) + (tr.step + tr.swingT) * 0.5;
-      this.cycle %= 1;
-    } else if (tr.state === 'start_move') {
-      this.cycle = (tr.firstSide < 0 ? 0.5 : 0) + 0.08 * tr.speedScale;
-    } else if (this.strideWeight > 0.05 && grounded) {
+    if (this.strideWeight > 0.05 && grounded) {
       this.cycle = (this.cycle + cycleFreq * dt) % 1.0;
     }
 
@@ -1422,8 +1409,7 @@ export class GaitController {
     const pelvicListAmp = THREE.MathUtils.lerp(0.020, 0.032, dynRun);
     const weightShiftAmp = THREE.MathUtils.lerp(0.032, 0.046, dynRun) * (1 + 0.32 * this.carryLoadRatio * this.carryBlend);
     const targetPelvicList = shiftWave * pelvicListAmp * this.strideWeight * (1-this.narrowBlend*0.5) + landingSide * 0.025 * landBalW;
-    const targetWeightShift = tr.state ? tr.shift * 0.055 * legScale
-      : -shiftWave * weightShiftAmp * this.strideWeight + landingSide * 0.065 * landBalW;
+    const targetWeightShift = -shiftWave * weightShiftAmp * this.strideWeight + landingSide * 0.065 * landBalW;
 
     this.pelvisTwist = dampValue(this.pelvisTwist, targetPelvisTwist, 12 + 4 * dynRun, dt);
     this.shoulderTwist = dampValue(this.shoulderTwist, targetShoulderTwist, 12 + 4 * dynRun, dt);
@@ -1433,7 +1419,7 @@ export class GaitController {
     // Spring-mass flight hop on run (peaks mid-flight around c=0.30/0.80, descends before 0.0/0.5 touchdown)
     const flightWave = Math.sin((this.cycle - 0.18) * Math.PI * 4);
     const flightLift =
-      stepping || terrain.isStairAscent || terrain.isStairDescent
+      terrain.isStairAscent || terrain.isStairDescent
         ? 0
         : Math.max(0, flightWave) * (0.065 + 0.015 * dynRun) * this.runBlend * this.strideWeight;
 
@@ -1686,7 +1672,6 @@ export class GaitController {
         nextTargetPelvisY = Math.min(nextTargetPelvisY, Math.max(limit, this.smoothFloorY + standingPelvisY - 0.08));
       }
     }
-    nextTargetPelvisY -= tr.brake * (hardStop ? 0.105 : 0.028) * legScale;
     const prevPelvisYBeforeUpdate = this.prevTargetPelvisY;
     this.output.targetPelvisY = nextTargetPelvisY;
     this.output.targetPelvisVelY = THREE.MathUtils.clamp((nextTargetPelvisY - this.prevTargetPelvisY) / Math.max(1e-4, dt), -4.5, 4.5);
@@ -1720,16 +1705,23 @@ export class GaitController {
             ? 0.025 * landingCurve
             : effectiveLandingSquash * 0.15;
 
+    const dynLeanMaxRad = THREE.MathUtils.degToRad(
+      THREE.MathUtils.clamp(params.dynamicRunLean ?? 47, 0, 65)
+    );
+    const dynAirScale = grounded ? 1.0 : 0.55;
     const baseRunLeanFwd = moveMag * (0.012 + this.runBlend * 0.105);
-    const dynLeanAngle = moveMag * dynRun * 0.82;
+    const dynLeanAngle = moveMag * dynRun * dynLeanMaxRad * dynAirScale;
     const crouchSpineAngle = spineCrouch * 1.28 + kneeCrouch * 0.12;
+    const useDynOnly = dynRun > 0.001 && crouchSpineAngle <= dynLeanAngle;
     const activeSpineAngle = Math.max(dynLeanAngle, crouchSpineAngle);
-    const spineYBase = activeSpineAngle > 0.01
-      ? Math.cos(activeSpineAngle) * this.anthropometry.spineLen
-      : this.anthropometry.spineLen;
-    const spineFwdBase = activeSpineAngle > 0.01
-      ? THREE.MathUtils.lerp(baseRunLeanFwd, Math.sin(activeSpineAngle) * this.anthropometry.spineLen, Math.max(dynRun, spineCrouch))
-      : baseRunLeanFwd;
+    const spineYBase =
+      activeSpineAngle > 0.01 || useDynOnly
+        ? Math.cos(activeSpineAngle) * this.anthropometry.spineLen
+        : this.anthropometry.spineLen;
+    const spineFwdBase =
+      activeSpineAngle > 0.01 || useDynOnly
+        ? THREE.MathUtils.lerp(baseRunLeanFwd, Math.sin(activeSpineAngle) * this.anthropometry.spineLen, Math.max(dynRun, spineCrouch))
+        : baseRunLeanFwd;
     const carryCounterLean = (0.032 + 0.095 * this.carryLoadRatio) * this.carryBlend * (1 - spineCrouch * 0.7);
     const leanFwd = spineFwdBase + slopeLean + landingChestFwd - carryCounterLean;
 
@@ -1757,7 +1749,7 @@ export class GaitController {
         spineYBase + breathe - landingChestDrop - (!grounded ? 0.04 * braceBlend : 0),
         counterLeanZ + wallBraceBackZ + airSlipZ
       )
-      .addScaledVector(fwd, leanFwd * (this.wallProbe.frontBlocked ? 0.25 : 1.0) + airBraceHunch - tr.brake * (hardStop ? 0.135 : 0.035) * legScale)
+      .addScaledVector(fwd, leanFwd * (this.wallProbe.frontBlocked ? 0.25 : 1.0) + airBraceHunch)
       .addScaledVector(right, this.weightShift + turnBank + teeterShift);
 
     // Shift torso toward the current supporting leg, without moving foot targets.
@@ -1770,7 +1762,7 @@ export class GaitController {
     this.supportLean = dampValue(this.supportLean, supportLean, 10, dt);
     if (params.dynamicWeightTransfer) this.output.chestOffset.addScaledVector(right, this.supportLean);
 
-    const dynNeckAngle = moveMag * dynRun * 0.42;
+    const dynNeckAngle = moveMag * dynRun * (dynLeanMaxRad * (0.42 / 0.82)) * dynAirScale;
     const neckY = THREE.MathUtils.lerp(this.anthropometry.neckLen, Math.cos(dynNeckAngle) * this.anthropometry.neckLen, dynRun);
     const neckFwd = THREE.MathUtils.lerp(0.015, Math.sin(dynNeckAngle) * this.anthropometry.neckLen, dynRun);
     this.output.headOffset
@@ -2310,8 +2302,6 @@ export class GaitController {
       state = 'crawl_knees';
     } else if (this.crouchPhase > 0.18 && this.crawl.crawlBlend < 0.30) {
       state = 'crouch';
-    } else if (tr.state) {
-      state = tr.state;
     } else if (horizSpeed > 0.32 || moveMag > 0.12) {
       if (terrain.isStairAscent) state = 'ascend';
       else if (terrain.isStairDescent) state = 'descend';
@@ -3024,18 +3014,13 @@ export class GaitController {
     braceBlend = 0,
     dynRun = 0
   ): void {
-    const tr = this.transition;
-    const scripted = tr.state !== null && tr.state !== 'start_move';
-    const p = scripted ? stanceRatio + tr.swingT * (1 - stanceRatio) : (this.cycle + phaseOffset) % 1.0;
-    const isSwing = grounded && (scripted ? tr.swingSide === foot.side
-      : tr.state !== 'start_move' && this.strideWeight > 0.18 && p >= stanceRatio);
+    const p = (this.cycle + phaseOffset) % 1.0;
+    const isSwing = grounded && this.strideWeight > 0.18 && p >= stanceRatio;
     foot.isSwing = isSwing;
     const bodyYaw = Math.atan2(fwd.x, fwd.z);
     if (!foot.yawInitialized) { foot.yaw = bodyYaw; foot.yawInitialized = true; }
     if (!grounded || isSwing || !params.ikFootLock || !foot.locked) {
-      const turningFoot = isSwing && tr.state === 'turn_in_place';
-      foot.yaw = turningFoot ? dampAngle(foot.yaw, bodyYaw + tr.footYawLead, 32, dt)
-        : dampAngle(foot.yaw, bodyYaw, 18, dt);
+      foot.yaw = dampAngle(foot.yaw, bodyYaw, 18, dt);
     }
     let pivotPitch = 0;
 
@@ -3066,7 +3051,7 @@ export class GaitController {
       const normalRoll = Math.atan2(-foot.plantedNormal.x * cy + foot.plantedNormal.z * sy, foot.plantedNormal.y);
       targetRoll = THREE.MathUtils.clamp(normalRoll, -0.35, 0.35);
 
-      if (!tr.state && this.strideWeight > 0.18 && !terrain.isStairAscent) {
+      if (this.strideWeight > 0.18 && !terrain.isStairAscent) {
         const stT = p / stanceRatio;
         let phasePitch = 0;
         if (stT < 0.18) phasePitch = 0.20 * (1 - stT / 0.18);
@@ -3106,9 +3091,6 @@ export class GaitController {
       const airUnderHit = world.raycast(_rayOrigin, _rayDown, 3.2, _edgeHit);
       foot.supportGroundY = airUnderHit ? _edgeHit.point.y : terrain.centerY;
     } else if (isSwing) {
-      if (scripted && tr.step === 0 && tr.entered && foot.wasSwing) {
-        foot.swingStartPos.copy(foot.targetPos);
-      }
       if (!foot.wasSwing) {
         foot.swingStartPos.copy(foot.plantedPos);
         foot.wasSwing = true;
@@ -3117,11 +3099,8 @@ export class GaitController {
 
       const swT = THREE.MathUtils.clamp((p - stanceRatio) / Math.max(0.05, 1.0 - stanceRatio), 0, 1);
 
-      const landDist = scripted
-        ? (tr.step === 0 ? (tr.state === 'hard_stop' ? 0.13 : tr.state === 'stop' ? 0.085 : 0) : 0)
-          * this.anthropometry.footSoleOffset / 0.08
-        : strideHalf * this.strideWeight;
-      const latFlare = foot.side * Math.min(scripted ? 0.055 : 0.14, Math.abs(turnRate) * 0.025) * Math.sin(swT * Math.PI);
+      const landDist = strideHalf * this.strideWeight;
+      const latFlare = foot.side * Math.min(0.14, Math.abs(turnRate) * 0.025) * Math.sin(swT * Math.PI);
 
       _sampleXZ
         .copy(hipPos)
@@ -3206,7 +3185,7 @@ export class GaitController {
 
       const legScaleFoot = (this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86;
       const speedStepScale = Math.min(1.42, 0.54 + horizSpeed * 0.22);
-      const baseLift = scripted ? 0.085 * legScaleFoot : (this.narrowPassage.active ? Math.min(params.stepHeight,0.10) : params.stepHeight) * speedStepScale * this.strideWeight * (1 + this.runBlend * 0.18) * (1 - Math.min(0.40, this.crouchPhase * 0.40)) * (1 - 0.24 * this.carryLoadRatio * this.carryBlend);
+      const baseLift = (this.narrowPassage.active ? Math.min(params.stepHeight,0.10) : params.stepHeight) * speedStepScale * this.strideWeight * (1 + this.runBlend * 0.18) * (1 - Math.min(0.40, this.crouchPhase * 0.40)) * (1 - 0.24 * this.carryLoadRatio * this.carryBlend);
       const endY = landY + this.anthropometry.footSoleOffset;
 
       // One shared under-foot probe for clearance and support.
@@ -3285,7 +3264,7 @@ export class GaitController {
       const kneeCrouchStance = THREE.MathUtils.smoothstep(this.crouchPhase, 0.42, 1.0);
       const crouchFootFwd = (0.07 * spineCrouchStance + 0.04 * kneeCrouchStance) * (1 - this.crawl.crawlBlend);
 
-      if (tr.state || (params.ikFootLock && this.strideWeight > 0.12)) {
+      if (params.ikFootLock && this.strideWeight > 0.12) {
         const dx = foot.plantedPos.x - hipPos.x;
         const dz = foot.plantedPos.z - hipPos.z;
         const legScale = (this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86;

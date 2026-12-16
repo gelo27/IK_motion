@@ -974,13 +974,23 @@ export class SimulationEngine {
       }
 
       if (this.gait.ladder.active) {
+        const activeLadKind = this.gait.ladder.ladder?.kind ?? 'vertical_steel';
         const ladderRes = this.gait.ladder.update(
           dt,
           this.ragdoll.anthropometry,
           this.ragdoll.pelvis.pos,
           -inZ,
-          inX
+          inX,
+          isSprinting
         );
+
+        const ladPose = this.gait.ladder.pose;
+        if (ladPose.rungEventKind) {
+          this.audio.playLadderRung(ladPose.rungEventKind, ladPose.rungEventStrength);
+        }
+        if (ladPose.slideEvent) {
+          this.audio.playLadderSlide(activeLadKind);
+        }
 
         if (ladderRes.dismountedBottom || ladderRes.completedTopOut) {
           this.ragdoll.grounded = true;
@@ -1000,10 +1010,6 @@ export class SimulationEngine {
             this.ragdoll.rKnee.pos
           );
         } else {
-          const ladPose = this.gait.ladder.pose;
-          if (ladPose.rungEventKind) {
-            this.audio.playLadderRung(ladPose.rungEventKind, ladPose.rungEventStrength);
-          }
           this.ragdoll.groundY = Math.max(0, terrainProbe.centerY);
           this.latestSlopeDeg = 0;
           this.ragdoll.grounded = false;
@@ -1080,24 +1086,7 @@ export class SimulationEngine {
       targetSpeed *= 0.86;
     }
 
-    const transition = this.gait.transition;
-    const body = this.ragdoll;
-    const angle = wrapAngle(Math.atan2(_moveDir.x, _moveDir.z) - body.facingYaw);
-    const speedXZ = Math.hypot(body.pelvis.vel.x, body.pelvis.vel.z);
-    const canStep = body.grounded && !body.ragdollMode && body.getUpBlend >= 0.95 &&
-      body.hitStun <= 0 && body.stumbleTimer <= 0 && body.landingTier === 0 &&
-      !this.input.jumpQueued && !passage.active && !passage.blocked &&
-      !this.gait.mantle.active && !this.gait.wallClimb.active &&
-      !this.gait.crawl.isCrawling && this.gait.crouchPhase < 0.1;
-    const { left, right } = this.gait;
-    // Finish the airborne leg first. In double support, move the trailing foot.
-    const lead = left.isSwing !== right.isSwing ? (left.isSwing ? -1 : 1)
-      : (left.plantedPos.x - right.plantedPos.x) * anchors.fwd.x +
-        (left.plantedPos.z - right.plantedPos.z) * anchors.fwd.z <= 0 ? -1 : 1;
-    transition.update(dt, canStep, moveMag, angle, speedXZ, this.gait.runBlend > 0.45 || speedXZ > 4, lead);
-    const turning = transition.state === 'turn_in_place';
-    if (turning || moveMag <= 0.08) targetSpeed = 0;
-    else targetSpeed *= transition.speedScale;
+    if (moveMag <= 0.08) targetSpeed = 0;
 
     let turnRate = 0;
     if (!this.ragdoll.ragdollMode) {
@@ -1107,11 +1096,6 @@ export class SimulationEngine {
         const deltaYaw = THREE.MathUtils.clamp(diff * Math.min(1, dt * 12), -8 * dt, 8 * dt);
         this.ragdoll.facingYaw = wrapAngle(this.ragdoll.facingYaw + deltaYaw);
         this.ragdoll.pivotLimbsAroundPelvis(deltaYaw, null, null);
-      } else if (turning) {
-        body.facingYaw = wrapAngle(body.facingYaw + transition.yawDelta);
-        turnRate = transition.yawDelta / dt;
-        body.pivotLimbsAroundPelvis(transition.yawDelta, null, null);
-        body.updateAnchors(this.gait.pelvisTwist, this.gait.shoulderTwist, this.gait.pelvicList);
       } else if (moveMag > 0.08 || passage.active) {
         const targetYaw = passage.active ? Math.atan2(-passage.normal.x,-passage.normal.z) : Math.atan2(_moveDir.x, _moveDir.z);
         const diff = wrapAngle(targetYaw - this.ragdoll.facingYaw);
@@ -1169,7 +1153,7 @@ export class SimulationEngine {
       const preImpactFlail = this.ragdoll.airFlailIntensity;
       const horizImpact = Math.hypot(this.ragdoll.pelvis.vel.x, this.ragdoll.pelvis.vel.z);
       const torsoUpright = THREE.MathUtils.clamp(
-        (this.ragdoll.chest.pos.y - this.ragdoll.pelvis.pos.y) / 0.40,
+        (this.ragdoll.chest.pos.y - this.ragdoll.pelvis.pos.y) / Math.max(0.15, this.ragdoll.anthropometry.spineLen),
         -1,
         1
       );
@@ -1388,7 +1372,7 @@ export class SimulationEngine {
       anchors.fwd,
       anchors.right,
       _moveDir,
-      turning ? 0 : moveMag,
+      moveMag,
       turnRate,
       this.ragdoll.grounded,
       this.ragdoll.hitStun,
@@ -1496,11 +1480,6 @@ export class SimulationEngine {
       let desiredVx = _moveDir.x * targetSpeed * pushPulse * landingSpeedScale;
       let desiredVz = _moveDir.z * targetSpeed * pushPulse * landingSpeedScale;
 
-      if (transition.state === 'start_move') {
-        const transfer = transition.shift * 0.30 * characterScale;
-        desiredVx += anchors.right.x * transfer;
-        desiredVz += anchors.right.z * transfer;
-      }
       if (passage.active) {
         const centerSpeed = THREE.MathUtils.clamp(passage.centerError*5,-0.35,0.35);
         desiredVx += passage.normal.x*centerSpeed;

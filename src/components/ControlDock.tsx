@@ -69,6 +69,7 @@ export function ControlDock({
   };
 
   const runStyle: RunStyle = params.runStyle ?? 'athletic';
+  const dynamicRunLean = params.dynamicRunLean ?? 47;
   const toggleRunStyle = () => {
     onUpdateParams({ runStyle: runStyle === 'dynamic' ? 'athletic' : 'dynamic' });
   };
@@ -256,6 +257,47 @@ export function ControlDock({
                   className="w-full h-1.5 bg-slate-700 rounded-lg cursor-pointer"
                 />
               </label>
+
+              <div className="block md:col-span-2">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <label htmlFor="dynamic-run-lean-slider" className="text-slate-300 cursor-pointer">
+                      Нахил корпусу (динамічний біг)
+                    </label>
+                    {runStyle !== 'dynamic' && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateParams({ runStyle: 'dynamic' })}
+                        className="text-[11px] text-indigo-300 hover:text-indigo-200 underline underline-offset-2"
+                      >
+                        увімкнути режим
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {dynamicRunLean !== 47 && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateParams({ dynamicRunLean: 47 })}
+                        className="text-[11px] text-slate-400 hover:text-slate-200"
+                      >
+                        скинути
+                      </button>
+                    )}
+                    <span className="text-sky-300 font-mono-tabular">{Math.round(dynamicRunLean)}°</span>
+                  </div>
+                </div>
+                <input
+                  id="dynamic-run-lean-slider"
+                  type="range"
+                  min="0"
+                  max="65"
+                  step="1"
+                  value={dynamicRunLean}
+                  onChange={(e) => onUpdateParams({ dynamicRunLean: parseFloat(e.target.value) })}
+                  className="w-full h-1.5 bg-slate-700 rounded-lg cursor-pointer"
+                />
+              </div>
             </div>
 
             <div className="mt-3 pt-3 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2 text-xs">

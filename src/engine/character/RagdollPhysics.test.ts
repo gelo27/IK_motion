@@ -1561,6 +1561,74 @@ test('dynamic run style produces sharper body twist, deeper forward lean, higher
   assert.equal(dynamic.contraMismatchCount, 0, 'Arm swing should stay contralateral to forward leg stride');
 });
 
+test('Dynamic run torso lean responds smoothly to dynamicRunLean setting from 0 to 65 degrees', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 140, 1.0, 140, 0, 0, 0, 'floor', 0.9);
+  const dt = 1 / 120;
+  const moveFwd = new THREE.Vector3(0, 0, 1);
+
+  const measureChestFwd = (dynamicRunLean: number) => {
+    const ragdoll = new RagdollPhysics();
+    const gait = new GaitController();
+    const params: SimulationParams = {
+      walkSpeed: 3.4,
+      stepHeight: 0.22,
+      stiffness: 1.0,
+      gravity: 18.0,
+      ikFootLock: true,
+      showIkDebug: false,
+      quality: 'auto',
+      soundEnabled: false,
+      sweeperEnabled: false,
+      runStyle: 'dynamic',
+      dynamicRunLean,
+    };
+    ragdoll.resetAt(0, 0.02, 0, 0);
+    gait.resetAt(ragdoll.lFoot.pos, ragdoll.rFoot.pos, ragdoll.lKnee.pos, ragdoll.rKnee.pos);
+
+    let chestFwdSum = 0;
+    let count = 0;
+    for (let step = 0; step < 260; step++) {
+      const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+      const terrain = gait.probeTerrain(world, ragdoll.pelvis.pos, moveFwd, true);
+      ragdoll.grounded = !ragdoll.ragdollMode && ragdoll.pelvis.pos.y - terrain.centerY < 1.15;
+      const gaitOut = gait.update(
+        dt, world, params, ragdoll.pelvis.pos, ragdoll.pelvis.vel,
+        anchors.lHip, anchors.rHip, anchors.lShoulder, anchors.rShoulder,
+        anchors.fwd, anchors.right, moveFwd, 1.0, 0, ragdoll.grounded,
+        0, 0, 0, 0, ragdoll.ragdollMode, 1.0, step * dt
+      );
+      ragdoll.applyActiveLocomotionForces(
+        dt, params.gravity, params.stiffness, 0, 3.4 * 1.72, gaitOut,
+        gait.left.targetPos, gait.left.footVel, gait.left.kneeTarget, gait.left.kneeVel,
+        gait.right.targetPos, gait.right.footVel, gait.right.kneeTarget, gait.right.kneeVel,
+        true, true
+      );
+      ragdoll.integrateAndSolve(dt, params.gravity, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, step * 8);
+      if (step >= 160) {
+        chestFwdSum += gaitOut.chestOffset.z;
+        count += 1;
+      }
+    }
+    return {
+      ragdollMode: ragdoll.ragdollMode,
+      avgChestFwd: chestFwdSum / Math.max(1, count),
+    };
+  };
+
+  const upright = measureChestFwd(0);
+  const moderate = measureChestFwd(25);
+  const defaultLean = measureChestFwd(47);
+  const deep = measureChestFwd(65);
+
+  assert.equal(upright.ragdollMode, false);
+  assert.equal(deep.ragdollMode, false);
+  assert.ok(upright.avgChestFwd < 0.04, `0 deg dynamic lean should stay upright (<0.04m), got ${upright.avgChestFwd.toFixed(3)}`);
+  assert.ok(moderate.avgChestFwd > upright.avgChestFwd + 0.10, `25 deg lean (${moderate.avgChestFwd.toFixed(3)}) should exceed 0 deg (${upright.avgChestFwd.toFixed(3)})`);
+  assert.ok(defaultLean.avgChestFwd > moderate.avgChestFwd + 0.08, `47 deg lean (${defaultLean.avgChestFwd.toFixed(3)}) should exceed 25 deg (${moderate.avgChestFwd.toFixed(3)})`);
+  assert.ok(deep.avgChestFwd > defaultLean.avgChestFwd + 0.04, `65 deg lean (${deep.avgChestFwd.toFixed(3)}) should exceed 47 deg (${defaultLean.avgChestFwd.toFixed(3)})`);
+});
+
 test('Carried cube mass scales horizontal inertia and maintains balanced stance under downward weight', () => {
   const world = new CollisionWorld();
   world.addOBB(0, -0.5, 0, 40, 1.0, 40, 0, 0, 0, 'floor', 0.9);

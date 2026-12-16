@@ -18,6 +18,7 @@ export type CharacterLocomotionState =
   | 'climb'
   | 'ladder_climb'
   | 'ladder_descend'
+  | 'ladder_slide'
   | 'ladder_top_out'
   | 'ladder_mount_top'
   | 'rope_climb'
@@ -60,6 +61,7 @@ export interface SimulationParams {
   soundEnabled: boolean;
   sweeperEnabled: boolean;
   runStyle?: RunStyle;
+  dynamicRunLean?: number;
   advancedBodyIK?: boolean;
   dynamicWeightTransfer?: boolean;
   recoverySteps?: boolean;

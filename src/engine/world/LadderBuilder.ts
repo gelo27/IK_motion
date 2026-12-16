@@ -16,6 +16,7 @@ export interface LadderCreateConfig {
   handrailOutOffset?: number;
   topExtensionHeight?: number;
   isFlexible?: boolean;
+  supportsRailSlide?: boolean;
 }
 
 export interface LadderDef {
@@ -39,6 +40,7 @@ export interface LadderDef {
   topDeckY: number;
   bottomFloorY: number;
   isFlexible: boolean;
+  supportsRailSlide: boolean;
   swayPitch: number;
   swayPitchVel: number;
   swayRoll: number;
@@ -112,6 +114,7 @@ export function createLadderDef(cfg: LadderCreateConfig): LadderDef {
     topDeckY: cfg.topDeckY,
     bottomFloorY: cfg.bottomFloorY,
     isFlexible: !!cfg.isFlexible,
+    supportsRailSlide: cfg.supportsRailSlide ?? (cfg.kind === 'vertical_steel' || cfg.kind === 'angled_aluminum'),
     swayPitch: 0,
     swayPitchVel: 0,
     swayRoll: 0,

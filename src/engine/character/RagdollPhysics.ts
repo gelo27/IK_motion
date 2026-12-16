@@ -852,8 +852,8 @@ export class RagdollPhysics {
 
       // Anatomical hinge / cone constraints (prevent backward knee bending & extreme spine inversion)
       if ((this.climbMode || this.ladderMode) && !this.ragdollMode) {
-        const fwdW = this.ladderMode ? 0.84 : 0.80;
-        const outW = this.ladderMode ? 0.38 : 0.48;
+        const fwdW = this.ladderMode ? 0.96 : 0.80;
+        const outW = this.ladderMode ? 0.06 : 0.48;
         _v2.copy(anchors.fwd).multiplyScalar(fwdW).addScaledVector(anchors.right, -outW).normalize();
         this.constrainKneeHinge(anchors.lHip, this.lKnee, this.lFoot, _v2);
         _v2.copy(anchors.fwd).multiplyScalar(fwdW).addScaledVector(anchors.right, outW).normalize();

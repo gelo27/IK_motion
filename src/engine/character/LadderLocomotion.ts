@@ -11,7 +11,7 @@ import {
 } from '../world/LadderBuilder';
 import type { AnthropometryConfig } from './BiomechanicsConfig';
 
-export type LadderPhase = 'none' | 'climbing' | 'top_out' | 'mount_top';
+export type LadderPhase = 'none' | 'climbing' | 'sliding' | 'top_out' | 'mount_top';
 
 export interface LadderFramePose {
   active: boolean;
@@ -39,8 +39,11 @@ export interface LadderFramePose {
   rKneeTarget: THREE.Vector3;
   footPitch: number;
   footRoll: number;
+  lFootRoll: number;
+  rFootRoll: number;
   rungEventKind: LadderKind | null;
   rungEventStrength: number;
+  slideEvent: boolean;
 }
 
 const _up = new THREE.Vector3(0, 1, 0);
@@ -109,6 +112,8 @@ export class LadderLocomotion {
   private transDuration = 0.92;
   private transLeadSide: -1 | 1 = 1;
   private transStartYaw = 0;
+  private slideSpeed = 0;
+  private slideSoundTimer = 0;
   private readonly transStartPelvis = new THREE.Vector3();
   private readonly transStartLFoot = new THREE.Vector3();
   private readonly transStartRFoot = new THREE.Vector3();
@@ -142,8 +147,11 @@ export class LadderLocomotion {
     rKneeTarget: new THREE.Vector3(),
     footPitch: 0.28,
     footRoll: 0,
+    lFootRoll: 0,
+    rFootRoll: 0,
     rungEventKind: null,
     rungEventStrength: 0,
+    slideEvent: false,
   };
 
   public get active(): boolean {
@@ -160,9 +168,16 @@ export class LadderLocomotion {
     this.lastLimb = 3;
     this.swingT = 0;
     this.transProgress = 0;
+    this.slideSpeed = 0;
+    this.slideSoundTimer = 0;
     this.pose.active = false;
+    this.pose.locomotionState = 'idle';
+    this.pose.lFootRoll = 0;
+    this.pose.rFootRoll = 0;
+    this.pose.footRoll = 0;
     this.pose.rungEventKind = null;
     this.pose.rungEventStrength = 0;
+    this.pose.slideEvent = false;
   }
 
   public tickCooldowns(dt: number): void {
@@ -171,10 +186,10 @@ export class LadderLocomotion {
   }
 
   private getStandOff(ladder: LadderDef, h: number): number {
-    if (ladder.kind === 'steep_ship') return 0.42 * h;
-    if (ladder.kind === 'angled_aluminum') return 0.38 * h;
-    if (ladder.kind === 'rope_ladder') return 0.35 * h;
-    return 0.36 * h;
+    if (ladder.kind === 'steep_ship') return 0.44 * h;
+    if (ladder.kind === 'angled_aluminum') return 0.41 * h;
+    if (ladder.kind === 'rope_ladder') return 0.39 * h;
+    return 0.40 * h;
   }
 
   private getHandOffsetLat(ladder: LadderDef, side: -1 | 1, p: AnthropometryConfig): number {
@@ -303,9 +318,11 @@ export class LadderLocomotion {
     const h = p.footSoleOffset / 0.08;
     this.ladder = ladder;
     this.phase = 'climbing';
-    this.progressS = THREE.MathUtils.clamp(initialS, 0.65 * h, ladder.length - 0.38 * h);
+    this.progressS = THREE.MathUtils.clamp(initialS, 0.90 * h, ladder.length - 0.38 * h);
     this.currentYaw = currentYaw;
     this.targetYaw = Math.atan2(ladder.climbFwd.x, ladder.climbFwd.z);
+    this.slideSpeed = 0;
+    this.slideSoundTimer = 0;
 
     this.initLimbsAtPelvisS(ladder, this.progressS, p);
 
@@ -323,11 +340,14 @@ export class LadderLocomotion {
 
   private initLimbsAtPelvisS(ladder: LadderDef, pelvisS: number, p: AnthropometryConfig): void {
     const h = p.footSoleOffset / 0.08;
-    const baseFootS = Math.max(0.08, pelvisS - 0.65 * h);
-    const baseHandS = Math.min(ladder.length - 0.06, pelvisS + 0.50 * h);
+    const legReach = p.thighLen + p.shinLen;
+    const baseFootS = Math.max(0.08, pelvisS - legReach * 0.80);
+    const baseHandS = Math.min(ladder.length - 0.06, pelvisS + 0.52 * h);
 
     const rFootIdx = getNearestRungIndex(ladder, baseFootS);
-    const lFootIdx = Math.min(ladder.rungPositions.length - 1, rFootIdx + 1);
+    const nextFootIdx = Math.min(ladder.rungPositions.length - 1, rFootIdx + 1);
+    const lFootIdx =
+      pelvisS - ladder.rungPositions[nextFootIdx] >= legReach * 0.45 ? nextFootIdx : rFootIdx;
     const lHandIdx = getNearestRungIndex(ladder, baseHandS);
     const rHandIdx = Math.min(ladder.rungPositions.length - 1, lHandIdx + 1);
 
@@ -433,10 +453,12 @@ export class LadderLocomotion {
     p: AnthropometryConfig,
     pelvisPos: THREE.Vector3,
     vertInput: number,
-    latInput: number
+    latInput: number,
+    wantsFastSlide = false
   ): { dismountedBottom: boolean; completedTopOut: boolean } {
     this.pose.rungEventKind = null;
     this.pose.rungEventStrength = 0;
+    this.pose.slideEvent = false;
 
     if (!this.ladder || this.phase === 'none') {
       this.pose.active = false;
@@ -449,7 +471,10 @@ export class LadderLocomotion {
     if (this.phase === 'mount_top') {
       return this.updateMountTop(dt, p);
     }
-    return this.updateClimbing(dt, p, pelvisPos, vertInput, latInput);
+    if (this.phase === 'sliding') {
+      return this.updateRailSlide(dt, p, vertInput, wantsFastSlide);
+    }
+    return this.updateClimbing(dt, p, pelvisPos, vertInput, latInput, wantsFastSlide);
   }
 
   private updateClimbing(
@@ -457,7 +482,8 @@ export class LadderLocomotion {
     p: AnthropometryConfig,
     pelvisPos: THREE.Vector3,
     vertInput: number,
-    latInput: number
+    latInput: number,
+    wantsFastSlide = false
   ): { dismountedBottom: boolean; completedTopOut: boolean } {
     const lad = this.ladder!;
     const h = p.footSoleOffset / 0.08;
@@ -479,7 +505,20 @@ export class LadderLocomotion {
       this.ladder = null;
       this.cooldown = 0.52;
       this.pose.active = false;
+      this.pose.locomotionState = 'idle';
+      this.pose.lFootRoll = 0;
+      this.pose.rFootRoll = 0;
+      this.pose.footRoll = 0;
       return { dismountedBottom: true, completedTopOut: false };
+    }
+
+    // 1b. Transition into fast outer-rail sliding when eligible and holding Sprint + Down
+    if (lad.supportsRailSlide && wantsFastSlide && cmd < -0.15 && this.progressS > bottomDismountS + 0.15 * h) {
+      this.phase = 'sliding';
+      this.activeLimb = -1;
+      this.slideSpeed = 1.45 * h;
+      this.slideSoundTimer = 0.01;
+      return this.updateRailSlide(dt, p, vertInput, wantsFastSlide);
     }
 
     // 2. Check top-out transition at upper rungs
@@ -522,8 +561,12 @@ export class LadderLocomotion {
     }
 
     // 5. 4-Beat Contralateral Limb Stepping (LHand -> RFoot -> RHand -> LFoot)
-    const nomFootS = THREE.MathUtils.clamp(this.progressS - 0.65 * h, 0.06, lad.length - 0.25);
-    const nomHandS = THREE.MathUtils.clamp(this.progressS + 0.50 * h, 0.35, lad.length - 0.04);
+    const legReach = p.thighLen + p.shinLen;
+    const nomFootDrop = legReach * 0.80;
+    const nomFootS = THREE.MathUtils.clamp(this.progressS - nomFootDrop, 0.06, lad.length - 0.25);
+    const nomHandS = THREE.MathUtils.clamp(this.progressS + 0.52 * h, 0.35, lad.length - 0.04);
+    const stepDur = lad.kind === 'rope_ladder' ? 0.21 : 0.165;
+    const minLandDrop = legReach * 0.42;
 
     if (this.activeLimb === -1) {
       const moveSign = climbRate >= 0 ? 1 : -1;
@@ -547,14 +590,20 @@ export class LadderLocomotion {
         const partnerRung = this.limbRungIdx[partnerIdx];
         const dirSign = climbRate > 0.05 ? 1 : climbRate < -0.05 ? -1 : bestScore > 0 ? 1 : -1;
 
-        // Leapfrog or step rung-by-rung keeping left/right offset natural
+        // Leapfrog or step rung-by-rung keeping left/right offset natural without over-folding ascending knees
         let nextRung = curRung + dirSign;
         if (nextRung === partnerRung && curRung + dirSign * 2 >= 0 && curRung + dirSign * 2 < lad.rungPositions.length) {
           nextRung = curRung + dirSign * 2;
         }
         nextRung = THREE.MathUtils.clamp(nextRung, 0, lad.rungPositions.length - 1);
 
-        if (nextRung !== curRung) {
+        const predPelvisAtLand = this.progressS + climbRate * stepDur * 0.55;
+        const isValidFootStep =
+          LIMB_IS_HAND[chosen] ||
+          dirSign < 0 ||
+          predPelvisAtLand - lad.rungPositions[nextRung] >= minLandDrop;
+
+        if (nextRung !== curRung && isValidFootStep) {
           this.activeLimb = chosen;
           this.lastLimb = chosen;
           this.swingT = 0;
@@ -567,11 +616,10 @@ export class LadderLocomotion {
 
     if (this.activeLimb !== -1) {
       const idx = this.activeLimb;
-      const stepDur = lad.kind === 'rope_ladder' ? 0.21 : 0.165;
       const speedScale = THREE.MathUtils.clamp(Math.abs(climbRate) / (1.05 * h), 0.85, 1.45);
       this.swingT = Math.min(1, this.swingT + (dt / stepDur) * speedScale);
       const u = THREE.MathUtils.smoothstep(this.swingT, 0, 1);
-      const arcOut = (LIMB_IS_HAND[idx] ? 0.095 : 0.115) * h * Math.sin(u * Math.PI);
+      const arcOut = (LIMB_IS_HAND[idx] ? 0.095 : 0.085) * h * Math.sin(u * Math.PI);
 
       this.limbCurPos[idx]
         .copy(this.limbFromPos[idx])
@@ -697,9 +745,9 @@ export class LadderLocomotion {
     ) => {
       _kneePole
         .copy(lad.climbFwd)
-        .multiplyScalar(0.84)
-        .addScaledVector(lad.climbRight, side * 0.38)
-        .addScaledVector(_up, 0.22)
+        .multiplyScalar(0.95)
+        .addScaledVector(lad.climbRight, side * 0.07)
+        .addScaledVector(_up, 0.28)
         .normalize();
       solveTwoBoneIK(hip, goal, _kneePole, p.thighLen, p.shinLen, outKnee, outFoot, 0.992, KNEE_LIMITS);
     };
@@ -709,7 +757,155 @@ export class LadderLocomotion {
 
     this.pose.footPitch = lad.kind === 'steep_ship' ? 0.08 : THREE.MathUtils.clamp(0.42 - lad.tiltRad * 0.65, 0.14, 0.45);
     this.pose.footRoll = 0;
+    this.pose.lFootRoll = 0;
+    this.pose.rFootRoll = 0;
     this.pose.locomotionState = cmd < -0.10 ? 'ladder_descend' : 'ladder_climb';
+    this.pose.active = true;
+
+    return { dismountedBottom: false, completedTopOut: false };
+  }
+
+  private updateRailSlide(
+    dt: number,
+    p: AnthropometryConfig,
+    vertInput: number,
+    wantsFastSlide: boolean
+  ): { dismountedBottom: boolean; completedTopOut: boolean } {
+    const lad = this.ladder!;
+    const h = p.footSoleOffset / 0.08;
+    const cmd = Math.abs(vertInput) > 0.08 ? THREE.MathUtils.clamp(vertInput, -1, 1) : 0;
+    const bottomDismountS = 0.58 * h;
+
+    // If user releases Sprint or stops holding Down mid-ladder, grab back onto rungs cleanly
+    if (!lad.supportsRailSlide || !wantsFastSlide || cmd > -0.12) {
+      this.phase = 'climbing';
+      this.slideSpeed = 0;
+      this.initLimbsAtPelvisS(lad, this.progressS, p);
+      this.pose.rungEventKind = lad.kind;
+      this.pose.rungEventStrength = 0.62;
+      this.pose.lFootRoll = 0;
+      this.pose.rFootRoll = 0;
+      this.pose.footRoll = 0;
+      return this.updateClimbing(dt, p, this.pose.targetPelvisPos, vertInput, 0, false);
+    }
+
+    const standOff = this.getStandOff(lad, h) - 0.03 * h;
+    const maxSlideSpeed = lad.kind === 'vertical_steel' ? 4.35 * h : 3.75 * h;
+    this.slideSpeed = dampValue(this.slideSpeed, maxSlideSpeed, 8.5, dt);
+    this.progressS = Math.max(bottomDismountS - 0.02 * h, this.progressS - this.slideSpeed * dt);
+
+    if (this.progressS <= bottomDismountS) {
+      getLadderWorldPoint(lad, 0.15 * h, 0, standOff + 0.15 * h, _pt);
+      this.pose.lFootTarget.copy(_pt).addScaledVector(lad.climbRight, -p.hipHalfWidth);
+      this.pose.lFootTarget.y = lad.bottomFloorY + p.footSoleOffset;
+      this.pose.rFootTarget.copy(_pt).addScaledVector(lad.climbRight, p.hipHalfWidth);
+      this.pose.rFootTarget.y = lad.bottomFloorY + p.footSoleOffset;
+      this.pose.rungEventKind = lad.kind;
+      this.pose.rungEventStrength = 0.72;
+      this.phase = 'none';
+      this.ladder = null;
+      this.cooldown = 0.52;
+      this.slideSpeed = 0;
+      this.pose.active = false;
+      this.pose.locomotionState = 'idle';
+      this.pose.lFootRoll = 0;
+      this.pose.rFootRoll = 0;
+      this.pose.footRoll = 0;
+      return { dismountedBottom: true, completedTopOut: false };
+    }
+
+    this.slideSoundTimer -= dt;
+    if (this.slideSoundTimer <= 0) {
+      this.pose.slideEvent = true;
+      this.slideSoundTimer = 0.115;
+    }
+
+    getLadderWorldPoint(lad, this.progressS, 0, standOff, this.pose.targetPelvisPos);
+    const invDt = 1 / Math.max(1e-4, dt);
+    this.pose.targetPelvisVel.copy(this.pose.targetPelvisPos).sub(this.prevPelvisPos).multiplyScalar(invDt);
+    if (this.pose.targetPelvisVel.lengthSq() > 49) this.pose.targetPelvisVel.setLength(7);
+    this.prevPelvisPos.copy(this.pose.targetPelvisPos);
+
+    this.targetYaw = Math.atan2(lad.climbFwd.x, lad.climbFwd.z);
+    this.currentYaw = dampAngle(this.currentYaw, this.targetYaw, 14, dt);
+    this.pose.targetYaw = this.currentYaw;
+    this.pose.pelvisTwist = dampValue(this.pose.pelvisTwist, 0, 12, dt);
+    this.pose.shoulderTwist = dampValue(this.pose.shoulderTwist, 0, 12, dt);
+    this.pose.pelvicList = dampValue(this.pose.pelvicList, 0, 12, dt);
+    this.pose.weightShift = dampValue(this.pose.weightShift, 0, 12, dt);
+
+    const leanAlongLadder = lad.tiltRad * 0.55 + 0.05;
+    _chestDir
+      .copy(_up)
+      .multiplyScalar(Math.cos(leanAlongLadder))
+      .addScaledVector(lad.climbFwd, Math.sin(leanAlongLadder))
+      .normalize();
+    this.pose.chestOffset.copy(_chestDir).multiplyScalar(p.spineLen * 0.96);
+    this.pose.headOffset.set(0, p.neckLen * 0.96, 0).addScaledVector(lad.climbFwd, 0.07 * h);
+
+    // Hands & boots clamp directly along the outer vertical side rails
+    _shoulderEst.copy(this.pose.targetPelvisPos).add(this.pose.chestOffset);
+    _lShoulderEst.copy(_shoulderEst).addScaledVector(lad.climbRight, -p.shoulderHalfWidth);
+    _rShoulderEst.copy(_shoulderEst).addScaledVector(lad.climbRight, p.shoulderHalfWidth);
+    _lHipEst.copy(this.pose.targetPelvisPos).addScaledVector(lad.climbRight, -p.hipHalfWidth);
+    _rHipEst.copy(this.pose.targetPelvisPos).addScaledVector(lad.climbRight, p.hipHalfWidth);
+
+    const handS = Math.min(lad.length + Math.max(0, lad.topExtensionHeight) - 0.05, this.progressS + 0.44 * h);
+    const railHandLat = lad.width * 0.5 + 0.018 * h;
+    const solveSlideHand = (
+      side: -1 | 1,
+      shoulder: THREE.Vector3,
+      outElbow: THREE.Vector3,
+      outHand: THREE.Vector3,
+      outNorm: THREE.Vector3
+    ) => {
+      getLadderWorldPoint(lad, handS, side * railHandLat, 0.01 * h, _handGoal);
+      _armPole
+        .copy(lad.outNormal)
+        .multiplyScalar(0.45)
+        .addScaledVector(lad.climbRight, side * 0.42)
+        .addScaledVector(_up, -0.78)
+        .normalize();
+      solveTwoBoneIK(shoulder, _handGoal, _armPole, p.upperArmLen, p.forearmLen, outElbow, outHand, 0.992, ELBOW_LIMITS);
+      outNorm.copy(lad.climbRight).multiplyScalar(-side);
+    };
+
+    solveSlideHand(-1, _lShoulderEst, this.pose.lElbowTarget, this.pose.lHandTarget, this.pose.lHandPalmNormal);
+    solveSlideHand(1, _rShoulderEst, this.pose.rElbowTarget, this.pose.rHandTarget, this.pose.rHandPalmNormal);
+    this.pose.lHandContactActive = true;
+    this.pose.rHandContactActive = true;
+
+    const legReach = p.thighLen + p.shinLen;
+    const lFootS = Math.max(0.08, this.progressS - legReach * 0.68);
+    const rFootS = Math.max(0.08, this.progressS - legReach * 0.74);
+    const railFootLat = lad.width * 0.5 + 0.026 * h;
+    const footNorm = 0.028 * h;
+
+    const solveSlideFoot = (
+      side: -1 | 1,
+      footS: number,
+      hip: THREE.Vector3,
+      outKnee: THREE.Vector3,
+      outFoot: THREE.Vector3
+    ) => {
+      getLadderWorldPoint(lad, footS, side * railFootLat, footNorm, _footGoal);
+      _kneePole
+        .copy(lad.climbFwd)
+        .multiplyScalar(0.90)
+        .addScaledVector(lad.climbRight, side * 0.18)
+        .addScaledVector(_up, 0.18)
+        .normalize();
+      solveTwoBoneIK(hip, _footGoal, _kneePole, p.thighLen, p.shinLen, outKnee, outFoot, 0.992, KNEE_LIMITS);
+    };
+
+    solveSlideFoot(-1, lFootS, _lHipEst, this.pose.lKneeTarget, this.pose.lFootTarget);
+    solveSlideFoot(1, rFootS, _rHipEst, this.pose.rKneeTarget, this.pose.rFootTarget);
+
+    this.pose.footPitch = 0.16;
+    this.pose.footRoll = 0;
+    this.pose.lFootRoll = 0.20;
+    this.pose.rFootRoll = -0.20;
+    this.pose.locomotionState = 'ladder_slide';
     this.pose.active = true;
 
     return { dismountedBottom: false, completedTopOut: false };
@@ -877,7 +1073,7 @@ export class LadderLocomotion {
         }
       }
 
-      _kneePole.copy(lad.climbFwd).addScaledVector(lad.climbRight, side * 0.20).normalize();
+      _kneePole.copy(lad.climbFwd).multiplyScalar(0.95).addScaledVector(lad.climbRight, side * 0.07).normalize();
       solveTwoBoneIK(hip, _footGoal, _kneePole, p.thighLen, p.shinLen, outKnee, outFoot, 0.996, KNEE_LIMITS);
     };
 
@@ -886,6 +1082,8 @@ export class LadderLocomotion {
 
     this.pose.footPitch = THREE.MathUtils.lerp(0.25, 0, THREE.MathUtils.smoothstep(t, 0.45, 0.92));
     this.pose.footRoll = 0;
+    this.pose.lFootRoll = 0;
+    this.pose.rFootRoll = 0;
     this.pose.locomotionState = 'ladder_top_out';
     this.pose.active = true;
 
@@ -897,6 +1095,7 @@ export class LadderLocomotion {
       this.cooldown = 0.55;
       this.topMountCooldown = 0.95;
       this.pose.active = false;
+      this.pose.locomotionState = 'idle';
       return { dismountedBottom: false, completedTopOut: true };
     }
 
@@ -1106,7 +1305,7 @@ export class LadderLocomotion {
       }
 
       _kneePole
-        .set(bodyFwdX * 0.85 + bodyRightX * side * 0.35, 0.22, bodyFwdZ * 0.85 + bodyRightZ * side * 0.35)
+        .set(bodyFwdX * 0.95 + bodyRightX * side * 0.08, 0.24, bodyFwdZ * 0.95 + bodyRightZ * side * 0.08)
         .normalize();
       solveTwoBoneIK(hip, _footGoal, _kneePole, p.thighLen, p.shinLen, outKnee, outFoot, 0.994, KNEE_LIMITS);
     };
@@ -1116,6 +1315,8 @@ export class LadderLocomotion {
 
     this.pose.footPitch = THREE.MathUtils.lerp(0, 0.28, THREE.MathUtils.smoothstep(t, 0.55, 1.0));
     this.pose.footRoll = 0;
+    this.pose.lFootRoll = 0;
+    this.pose.rFootRoll = 0;
     this.pose.locomotionState = 'ladder_mount_top';
     this.pose.active = true;
 

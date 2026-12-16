@@ -16,6 +16,7 @@ const INITIAL_PARAMS: SimulationParams = {
   soundEnabled: true,
   sweeperEnabled: false,
   runStyle: 'athletic',
+  dynamicRunLean: 47,
 };
 
 export default function App() {

@@ -353,7 +353,9 @@ export class HumanoidRig {
       const relative = Math.atan2(Math.sin(desiredYaw - ragdoll.facingYaw), Math.cos(desiredYaw - ragdoll.facingYaw));
       const targetYaw = ragdoll.facingYaw + THREE.MathUtils.clamp(relative, -0.65, 0.65);
       const targetPitch = gait.ladder.active
-        ? (gait.frameOutput.locomotionState === 'ladder_descend' || gait.frameOutput.locomotionState === 'ladder_mount_top'
+        ? (gait.frameOutput.locomotionState === 'ladder_descend' ||
+           gait.frameOutput.locomotionState === 'ladder_mount_top' ||
+           gait.frameOutput.locomotionState === 'ladder_slide'
             ? -0.24
             : gait.frameOutput.locomotionState === 'ladder_top_out'
               ? 0.06

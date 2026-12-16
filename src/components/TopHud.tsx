@@ -22,6 +22,7 @@ const STATE_LABELS: Record<CharacterLocomotionState, { label: string; colorClass
   climb: { label: 'Залазить', colorClass: 'text-sky-200' },
   ladder_climb: { label: 'Лізе по драбині ↑', colorClass: 'text-amber-300' },
   ladder_descend: { label: 'Злазить по драбині ↓', colorClass: 'text-teal-300' },
+  ladder_slide: { label: 'Швидкий спуск по рамі ⇊', colorClass: 'text-sky-300' },
   ladder_top_out: { label: 'Вилазить нагору', colorClass: 'text-sky-200' },
   ladder_mount_top: { label: 'Заходить на драбину ↓', colorClass: 'text-cyan-300' },
   rope_climb: { label: 'Лізе по мотузці', colorClass: 'text-amber-300' },

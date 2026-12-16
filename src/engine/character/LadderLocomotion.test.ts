@@ -127,11 +127,44 @@ test('Bottom climb progresses up rungs and completes ladder_top_out cleanly onto
     let sawTopOut = false;
     let completedTopOut = false;
     const curPelvis = loco.pose.targetPelvisPos.clone();
+    const legReach = DEFAULT_ANTHROPOMETRY.thighLen + DEFAULT_ANTHROPOMETRY.shinLen;
 
     for (let step = 0; step < 650; step++) {
       const res = loco.update(dt, DEFAULT_ANTHROPOMETRY, curPelvis, 1.0, 0);
       curPelvis.copy(loco.pose.targetPelvisPos);
       const curState: string = loco.pose.locomotionState;
+      if (curState === 'ladder_climb') {
+        // Knees must point forward toward the ladder without backward locking or spider-like sideways splay
+        const lHipOut = -DEFAULT_ANTHROPOMETRY.hipHalfWidth;
+        const rHipOut = DEFAULT_ANTHROPOMETRY.hipHalfWidth;
+        const lKneeOut = (loco.pose.lKneeTarget.x - curPelvis.x) * lad.climbRight.x +
+          (loco.pose.lKneeTarget.z - curPelvis.z) * lad.climbRight.z - lHipOut;
+        const rKneeOut = (loco.pose.rKneeTarget.x - curPelvis.x) * lad.climbRight.x +
+          (loco.pose.rKneeTarget.z - curPelvis.z) * lad.climbRight.z - rHipOut;
+        const lKneeFwd = (loco.pose.lKneeTarget.x - curPelvis.x) * lad.climbFwd.x +
+          (loco.pose.lKneeTarget.z - curPelvis.z) * lad.climbFwd.z;
+        const rKneeFwd = (loco.pose.rKneeTarget.x - curPelvis.x) * lad.climbFwd.x +
+          (loco.pose.rKneeTarget.z - curPelvis.z) * lad.climbFwd.z;
+        const lKneeBendFwd = (loco.pose.lKneeTarget.x - (curPelvis.x + loco.pose.lFootTarget.x) * 0.5) * lad.climbFwd.x +
+          (loco.pose.lKneeTarget.z - (curPelvis.z + loco.pose.lFootTarget.z) * 0.5) * lad.climbFwd.z;
+        const rKneeBendFwd = (loco.pose.rKneeTarget.x - (curPelvis.x + loco.pose.rFootTarget.x) * 0.5) * lad.climbFwd.x +
+          (loco.pose.rKneeTarget.z - (curPelvis.z + loco.pose.rFootTarget.z) * 0.5) * lad.climbFwd.z;
+        assert.ok(lKneeBendFwd > 0.02 && rKneeBendFwd > 0.02, `${lad.id} knees should bend anatomically forward (step=${step}, l=${lKneeBendFwd.toFixed(3)}, r=${rKneeBendFwd.toFixed(3)})`);
+        const minKneeFwd = -0.02 - lad.tiltRad * 0.14;
+        assert.ok(lKneeFwd >= minKneeFwd && rKneeFwd >= minKneeFwd, `${lad.id} knees should not drag behind pelvis (step=${step}, l=${lKneeFwd.toFixed(3)}, r=${rKneeFwd.toFixed(3)})`);
+        assert.ok(
+          Math.abs(lKneeOut) < 0.12 && Math.abs(rKneeOut) < 0.12,
+          `${lad.id} knees must not splay sideways like a spider (lOut=${lKneeOut.toFixed(3)}, rOut=${rKneeOut.toFixed(3)})`
+        );
+
+        // Feet must not fold up unrealistically close into pelvis
+        const lDrop = curPelvis.y - loco.pose.lFootTarget.y;
+        const rDrop = curPelvis.y - loco.pose.rFootTarget.y;
+        assert.ok(
+          lDrop >= legReach * 0.36 && rDrop >= legReach * 0.36,
+          `${lad.id} foot folded too tightly into pelvis at step ${step} (lDrop=${lDrop.toFixed(3)}, rDrop=${rDrop.toFixed(3)})`
+        );
+      }
       if (curState === 'ladder_top_out') {
         sawTopOut = true;
       }
@@ -220,6 +253,136 @@ test('Top-entry mount (ladder_mount_top) turns 180 deg, mounts upper rungs, clim
     assert.equal(dismountedBottom, true, `${lad.id} should dismount cleanly at bottom`);
     assert.ok(Math.abs(Math.sin(loco.currentYaw - Math.atan2(lad.climbFwd.x, lad.climbFwd.z))) < 0.05);
     assert.ok(Math.abs(loco.pose.lFootTarget.y - (lad.bottomFloorY + DEFAULT_ANTHROPOMETRY.footSoleOffset)) < 0.05);
+  }
+});
+
+test('Eligible straight-rail ladders support fast outer-rail sliding (ladder_slide) with mid-ladder recovery', () => {
+  const [vert, angled, ship, rope] = makeArenaLadders();
+  const dt = 1 / 120;
+
+  // 1. Eligible ladders slide fast with hands & boots aligned along outer vertical rails
+  for (const lad of [vert, angled]) {
+    assert.equal(lad.supportsRailSlide, true);
+    const loco = new LadderLocomotion();
+    const midS = lad.length * 0.78;
+    const midPelvis = getLadderWorldPoint(lad, midS, 0, 0.40, new THREE.Vector3());
+    const footPos = midPelvis.clone().add(new THREE.Vector3(0, -0.7, 0));
+
+    const engaged = loco.tryEngage(
+      [lad],
+      midPelvis,
+      new THREE.Vector3(),
+      lad.bottomFloorY,
+      false,
+      false,
+      1.0,
+      false,
+      false,
+      lad.climbFwd,
+      1.0,
+      Math.atan2(lad.climbFwd.x, lad.climbFwd.z),
+      DEFAULT_ANTHROPOMETRY,
+      footPos,
+      footPos
+    );
+    assert.equal(engaged, true, `Should engage ${lad.id} mid-ladder`);
+
+    const curPelvis = loco.pose.targetPelvisPos.clone();
+    let slideFrames = 0;
+    let sawSlideEvent = false;
+    let dismounted = false;
+
+    for (let step = 0; step < 120; step++) {
+      const res = loco.update(dt, DEFAULT_ANTHROPOMETRY, curPelvis, -1.0, 0, true);
+      curPelvis.copy(loco.pose.targetPelvisPos);
+      if (res.dismountedBottom) {
+        dismounted = true;
+        break;
+      }
+      assert.equal(loco.phase, 'sliding');
+      assert.equal(loco.pose.locomotionState, 'ladder_slide');
+      slideFrames++;
+      if (loco.pose.slideEvent) sawSlideEvent = true;
+
+      // Both hands and both boots brace against outer side rails
+      assert.ok(
+        Math.abs(loco.pose.lHandTarget.x - lad.bottomCenter.x) > lad.width * 0.45 &&
+        Math.abs(loco.pose.rHandTarget.x - lad.bottomCenter.x) > lad.width * 0.45,
+        `${lad.id} hands should grip outer vertical rails during slide`
+      );
+      assert.ok(
+        Math.abs(loco.pose.lFootTarget.x - lad.bottomCenter.x) > lad.width * 0.46 &&
+        Math.abs(loco.pose.rFootTarget.x - lad.bottomCenter.x) > lad.width * 0.46,
+        `${lad.id} boots should clamp onto outer vertical rails during slide (step=${step})`
+      );
+      assert.ok(loco.pose.lFootRoll > 0.15 && loco.pose.rFootRoll < -0.15);
+    }
+
+    assert.ok(slideFrames >= 30, `${lad.id} should slide for multiple frames`);
+    assert.equal(sawSlideEvent, true, `${lad.id} should emit rail friction audio event`);
+    assert.equal(dismounted, true, `${lad.id} fast rail slide should reach bottom within 1 second`);
+
+    // Mid-ladder catch: releasing Sprint transitions cleanly back onto rungs
+    const catchLoco = new LadderLocomotion();
+    catchLoco.tryEngage(
+      [lad],
+      midPelvis,
+      new THREE.Vector3(),
+      lad.bottomFloorY,
+      false,
+      false,
+      1.0,
+      false,
+      false,
+      lad.climbFwd,
+      1.0,
+      Math.atan2(lad.climbFwd.x, lad.climbFwd.z),
+      DEFAULT_ANTHROPOMETRY,
+      footPos,
+      footPos
+    );
+    const catchPelvis = catchLoco.pose.targetPelvisPos.clone();
+    for (let s = 0; s < 35; s++) {
+      const res = catchLoco.update(dt, DEFAULT_ANTHROPOMETRY, catchPelvis, -1.0, 0, true);
+      catchPelvis.copy(catchLoco.pose.targetPelvisPos);
+      assert.equal(res.dismountedBottom, false);
+    }
+    assert.equal(catchLoco.phase, 'sliding');
+
+    catchLoco.update(dt, DEFAULT_ANTHROPOMETRY, catchPelvis, -1.0, 0, false);
+    assert.equal(catchLoco.phase, 'climbing');
+    assert.equal(catchLoco.pose.locomotionState, 'ladder_descend');
+    assert.equal(catchLoco.pose.lFootRoll, 0);
+    assert.equal(catchLoco.pose.rFootRoll, 0);
+  }
+
+  // 2. Ineligible ladders (steep_ship with handrails, rope_ladder) never enter ladder_slide
+  for (const lad of [ship, rope]) {
+    assert.equal(lad.supportsRailSlide, false);
+    const loco = new LadderLocomotion();
+    const midPelvis = getLadderWorldPoint(lad, lad.length * 0.72, 0, 0.42, new THREE.Vector3());
+    const footPos = midPelvis.clone().add(new THREE.Vector3(0, -0.7, 0));
+    loco.tryEngage(
+      [lad],
+      midPelvis,
+      new THREE.Vector3(),
+      lad.bottomFloorY,
+      false,
+      false,
+      1.0,
+      false,
+      false,
+      lad.climbFwd,
+      1.0,
+      Math.atan2(lad.climbFwd.x, lad.climbFwd.z),
+      DEFAULT_ANTHROPOMETRY,
+      footPos,
+      footPos
+    );
+    const res = loco.update(dt, DEFAULT_ANTHROPOMETRY, midPelvis, -1.0, 0, true);
+    assert.equal(res.dismountedBottom, false);
+    assert.equal(loco.phase, 'climbing');
+    assert.equal(loco.pose.locomotionState, 'ladder_descend');
   }
 });
 
@@ -325,6 +488,15 @@ test('GaitController + RagdollPhysics integrate ladder climbing frame cleanly wi
       false
     );
     ragdoll.integrateAndSolve(dt, 18.0, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, i * 8, undefined, true, true);
+
+    const a = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+    const kneeSplayL = Math.abs(
+      (ragdoll.lKnee.pos.x - a.lHip.x) * a.right.x + (ragdoll.lKnee.pos.z - a.lHip.z) * a.right.z
+    );
+    const kneeSplayR = Math.abs(
+      (ragdoll.rKnee.pos.x - a.rHip.x) * a.right.x + (ragdoll.rKnee.pos.z - a.rHip.z) * a.right.z
+    );
+    assert.ok(kneeSplayL < 0.12 && kneeSplayR < 0.12, `Simulated knees should not bow sideways (L=${kneeSplayL.toFixed(3)}, R=${kneeSplayR.toFixed(3)})`);
   }
 
   assert.ok(Number.isFinite(ragdoll.pelvis.pos.y));
