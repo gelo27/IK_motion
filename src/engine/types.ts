@@ -2,6 +2,10 @@ import type * as THREE from 'three';
 
 export type CharacterLocomotionState =
   | 'idle'
+  | 'start_move'
+  | 'stop'
+  | 'hard_stop'
+  | 'turn_in_place'
   | 'walk'
   | 'run'
   | 'crouch'

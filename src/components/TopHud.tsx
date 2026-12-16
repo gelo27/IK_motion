@@ -6,6 +6,10 @@ interface TopHudProps {
 
 const STATE_LABELS: Record<CharacterLocomotionState, { label: string; colorClass: string }> = {
   idle: { label: 'Стоїть', colorClass: 'text-emerald-300' },
+  start_move: { label: 'Рушає', colorClass: 'text-teal-300' },
+  stop: { label: 'Зупиняється', colorClass: 'text-amber-300' },
+  hard_stop: { label: 'Різко гальмує', colorClass: 'text-orange-300' },
+  turn_in_place: { label: 'Розвертається на місці', colorClass: 'text-cyan-300' },
   walk: { label: 'Йде', colorClass: 'text-sky-300' },
   run: { label: 'Біжить', colorClass: 'text-indigo-300' },
   crouch: { label: 'Нахилився', colorClass: 'text-cyan-300' },

@@ -695,6 +695,8 @@ export class RagdollPhysics {
       );
     } else {
       let accel = (this.grounded ? 15.5 * stiff : 4.6 * stiff * (1 - 0.72 * this.airFlailIntensity)) * carryMassRatio;
+      if (this.grounded && gaitOut.locomotionState === 'hard_stop') accel *= 1.45;
+      if (this.grounded && gaitOut.locomotionState === 'stop') accel *= 0.84;
       if (this.hitStun > 0) accel *= 0.18;
       else if (this.stumbleTimer > 0 && Math.abs(desiredVx) + Math.abs(desiredVz) < 0.1) accel *= 0.24;
       const blend = Math.min(1, accel * dt);
