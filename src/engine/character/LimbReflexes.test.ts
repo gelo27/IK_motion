@@ -21,7 +21,6 @@ const BASE_PARAMS: SimulationParams = {
   sweeperEnabled: false,
   runStyle: 'athletic',
   dynamicRunLean: 47,
-  recoverySteps: true,
 };
 
 test('Per-limb muscle compliance softens struck arm PD response while keeping legs and opposite arm stiff', () => {

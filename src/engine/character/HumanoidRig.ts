@@ -1,4 +1,3 @@
-import type { SimulationParams } from '../types';
 import * as THREE from 'three';
 import type { FootGaitState, GaitController } from './GaitController';
 import type { RagdollPhysics } from './RagdollPhysics';
@@ -270,7 +269,7 @@ export class HumanoidRig {
     }
   }
 
-  public sync(ragdoll: RagdollPhysics, gait: GaitController, showIkDebug: boolean, alpha = 1, params?: SimulationParams, frameDt = 0): void {
+  public sync(ragdoll: RagdollPhysics, gait: GaitController, showIkDebug: boolean, alpha = 1, frameDt = 0): void {
     const a = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
     const t = THREE.MathUtils.clamp(alpha, 0, 1);
     for (let i = 0; i < ragdoll.allNodes.length; i++) {
@@ -347,7 +346,7 @@ export class HumanoidRig {
     _lookTarget.copy(head).add(a.fwd);
     this.headGroup.lookAt(_lookTarget);
     const dt = THREE.MathUtils.clamp(frameDt, 0, 0.05);
-    if (params?.proceduralLookAt && !ragdoll.ragdollMode) {
+    if (!ragdoll.ragdollMode) {
       const speed = Math.hypot(ragdoll.pelvis.vel.x, ragdoll.pelvis.vel.z);
       const desiredYaw = speed > 0.25 ? Math.atan2(ragdoll.pelvis.vel.x, ragdoll.pelvis.vel.z) : ragdoll.facingYaw;
       const relative = Math.atan2(Math.sin(desiredYaw - ragdoll.facingYaw), Math.cos(desiredYaw - ragdoll.facingYaw));
@@ -370,7 +369,7 @@ export class HumanoidRig {
       this.gazePitch += (targetPitch - this.gazePitch) * blend;
       this.headGroup.rotation.set(-this.gazePitch, this.gazeYaw, 0, 'YXZ');
     } else { this.gazeInitialized = false; }
-    if (params?.secondaryMotion && !ragdoll.ragdollMode && dt > 0) {
+    if (!ragdoll.ragdollMode && dt > 0) {
       const lateral = ragdoll.pelvis.vel.dot(a.right);
       const target = THREE.MathUtils.clamp(-lateral * 0.035 - gait.pelvicList * 0.5, -0.12, 0.12);
       // Exact critically damped spring update, stable across render frame rates.

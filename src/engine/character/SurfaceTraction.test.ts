@@ -22,7 +22,6 @@ const BASE_PARAMS: SimulationParams = {
   sweeperEnabled: false,
   runStyle: 'athletic',
   dynamicRunLean: 47,
-  recoverySteps: true,
 };
 
 test('SurfaceTraction preserves full 1.0 traction on moderate 15.5-deg ramp without false sliding', () => {

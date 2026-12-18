@@ -82,12 +82,6 @@ export interface SimulationParams {
   sweeperEnabled: boolean;
   runStyle?: RunStyle;
   dynamicRunLean?: number;
-  advancedBodyIK?: boolean;
-  dynamicWeightTransfer?: boolean;
-  recoverySteps?: boolean;
-  proceduralLookAt?: boolean;
-  secondaryMotion?: boolean;
-  animationLod?: boolean;
 }
 
 export interface CarryLoadState {

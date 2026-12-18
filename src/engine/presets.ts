@@ -133,12 +133,6 @@ export function sanitizeSimulationParams(raw: unknown, fallback: SimulationParam
     sweeperEnabled: asBool(obj.sweeperEnabled, fallback.sweeperEnabled),
     runStyle,
     dynamicRunLean: clampNum(obj.dynamicRunLean, 0, 65, fallback.dynamicRunLean ?? 47),
-    advancedBodyIK: asBool(obj.advancedBodyIK, !!fallback.advancedBodyIK),
-    dynamicWeightTransfer: asBool(obj.dynamicWeightTransfer, !!fallback.dynamicWeightTransfer),
-    recoverySteps: asBool(obj.recoverySteps, !!fallback.recoverySteps),
-    proceduralLookAt: asBool(obj.proceduralLookAt, !!fallback.proceduralLookAt),
-    secondaryMotion: asBool(obj.secondaryMotion, !!fallback.secondaryMotion),
-    animationLod: asBool(obj.animationLod, !!fallback.animationLod),
   };
 }
 

@@ -75,6 +75,10 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
+export function useMobileQuality(preset: QualityPreset, mobileDevice: boolean): boolean {
+  return preset === 'mobile' || (preset === 'auto' && mobileDevice);
+}
+
 function detectMobileDevice(): boolean {
   return (
     window.matchMedia?.('(pointer: coarse)').matches ||
@@ -235,7 +239,7 @@ export class SimulationEngine {
       return;
     }
 
-    const useMobile = preset === 'mobile' || (preset === 'auto' && this.isMobileDevice);
+    const useMobile = useMobileQuality(preset, this.isMobileDevice);
     if (useMobile) {
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
       this.renderer.shadowMap.enabled = true;
@@ -872,7 +876,7 @@ export class SimulationEngine {
         this.accumulator -= fixedDt;
       }
 
-      this.rig.sync(this.ragdoll, this.gait, this.params.showIkDebug, this.accumulator / fixedDt, this.params, frameDt);
+      this.rig.sync(this.ragdoll, this.gait, this.params.showIkDebug, this.accumulator / fixedDt, frameDt);
       this.arena.ropeMesh.sync();
       this.updateCamera(frameDt);
       this.updateShadowFrustum();
@@ -2036,11 +2040,11 @@ export class SimulationEngine {
         }
       }
 
-      if (this.params.advancedBodyIK && !passage.active) {
+      if (!passage.active) {
         this.ragdoll.applyBodyIK(dt, gaitOut, this.gait.left.targetPos, this.gait.right.targetPos,
           this.gait.left.locked && !this.gait.left.isSwing && this.gait.left.isSupported,
           this.gait.right.locked && !this.gait.right.isSwing && this.gait.right.isSupported,
-          this.params.animationLod && this.params.quality === 'mobile' ? 2 : 4);
+          useMobileQuality(this.params.quality, this.isMobileDevice) ? 2 : 4);
       }
 
       // Apply reactive upper-body impact deflection without overriding climbing/sitting/crawl
@@ -2497,14 +2501,16 @@ export class SimulationEngine {
             continue;
           }
 
-          n.pos.addScaledVector(_v1, pen * 0.65);
-          b.pos.addScaledVector(_v1, -pen * 0.35);
+          // Use the same mass split for separation and impulse. The ball
+          // rebounds instead of injecting its full speed into several joints.
+          const ballMass = 0.45;
+          const nodeShare = ballMass / (ballMass + n.mass);
+          n.pos.addScaledVector(_v1, pen * nodeShare);
+          b.pos.addScaledVector(_v1, -pen * (1 - nodeShare));
           const relV = _v2.copy(b.vel).sub(n.vel).dot(_v1);
           if (relV > 0) {
-            n.vel.addScaledVector(_v1, relV * 1.15);
-            if (n !== this.ragdoll.pelvis) {
-              this.ragdoll.pelvis.vel.addScaledVector(_v1, relV * 0.35);
-            }
+            const normalDelta = relV * 1.42;
+            n.vel.addScaledVector(_v1, normalDelta * nodeShare);
             if (relV > 1.4) {
               const sideDot = _v2.copy(n.pos).sub(this.ragdoll.chest.pos).dot(charRight) / 0.25;
               this.reactiveImpact.applyImpact(
@@ -2547,7 +2553,7 @@ export class SimulationEngine {
                 }
               }
             }
-            b.vel.addScaledVector(_v1, -relV * 0.68);
+            b.vel.addScaledVector(_v1, -normalDelta * (1 - nodeShare));
             this.audio.playImpact(Math.min(2.0, relV * 0.25));
           }
         }

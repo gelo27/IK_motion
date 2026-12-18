@@ -604,14 +604,15 @@ export class RagdollPhysics {
     }
     if(blocked && t>0.75){
       this.recoveryPhase=0;
-      this.autoRecoverEligible=false;
+      // Preserve the stand request until there is room for a safe retry.
+      this.autoRecoverEligible=true;
       this.autoRecoverTimer=0;
       return;
     }
     if(t>=2.35){
       // The target has already blended in; no teleport or height-based deadlock.
       if(!this.recoveryPoseClear(world)){
-        this.recoveryPhase=0; this.autoRecoverEligible=false; return;
+        this.recoveryPhase=0; this.autoRecoverEligible=true; this.autoRecoverTimer=0; return;
       }
       this.facingYaw=this.recoveryFacing;
       this.ragdollMode=false;
@@ -1292,6 +1293,8 @@ export class RagdollPhysics {
       }
     }
 
+    if (!this.ragdollMode) this.resolveActiveContacts(world);
+
     // Inter-joint viscous damping in ragdollMode eliminates floppy rubber-string jitter
     if (this.ragdollMode && this.recoveryPhase === 0) {
       const jointDamp = Math.min(0.32, 4.8 * dt);
@@ -1311,6 +1314,35 @@ export class RagdollPhysics {
     if (!this.ragdollMode && this.getUpBlend < 1.0) {
       this.getUpBlend = dampValue(this.getUpBlend, 1.0, 5.5, dt);
       if (this.getUpBlend > 0.995) this.getUpBlend = 1.0;
+    }
+  }
+
+  // Contact projection may undo the neck cone or move a knee through the
+  // midline. Share residual flexion with the chest when the head is blocked.
+  private resolveActiveContacts(world: CollisionWorld): void {
+    const right = this.anchors.right;
+    const gap = _diff.subVectors(this.rKnee.pos, this.lKnee.pos).dot(right);
+    const minGap = this.anthropometry.hipHalfWidth * 0.55;
+    if (gap < minGap) {
+      for (let pass = 0; pass < 2; pass++) {
+        const err = minGap - _diff.subVectors(this.rKnee.pos, this.lKnee.pos).dot(right);
+        if (err <= 1e-6) break;
+        this.lKnee.pos.addScaledVector(right, -err * 0.5);
+        this.rKnee.pos.addScaledVector(right, err * 0.5);
+        world.resolveSphere(this.lKnee.pos, null, this.lKnee.r, 0, 0);
+        world.resolveSphere(this.rKnee.pos, null, this.rKnee.r, 0, 0);
+      }
+    }
+    for (let pass = 0; pass < 4; pass++) {
+      _v1.subVectors(this.chest.pos, this.pelvis.pos).normalize();
+      _v2.subVectors(this.head.pos, this.chest.pos).normalize();
+      const dot = _v1.dot(_v2);
+      if (dot >= 0.34) break;
+      _diff.subVectors(_v2, _v1).normalize();
+      this.chest.pos.addScaledVector(_diff, Math.min(0.028, (0.35 - dot) * 0.16));
+      world.resolveSphere(this.chest.pos, null, this.chest.r, 0, 0);
+      this.constrainSpineCone(this.pelvis, this.chest, this.head, true);
+      world.resolveSphere(this.head.pos, null, this.head.r, 0, 0);
     }
   }
 

@@ -22,7 +22,6 @@ const BASE_PARAMS: SimulationParams = {
   sweeperEnabled: false,
   runStyle: 'athletic',
   dynamicRunLean: 47,
-  recoverySteps: true,
 };
 
 test('StumbleRecoveryController plans capture-point catch steps in push direction and settles', () => {

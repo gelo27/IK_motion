@@ -1854,11 +1854,11 @@ export class GaitController {
     const comErrX = pelvisPos.x + pelvisVel.x * 0.16 - footMidX;
     const comErrZ = pelvisPos.z + pelvisVel.z * 0.16 - footMidZ;
     const comErrDist = Math.hypot(comErrX, comErrZ);
-    // Optional capture-point recovery uses the existing proven step cycle.
+    // Capture-point recovery uses the existing proven step cycle.
     const captureTime = Math.sqrt(Math.max(0.15, pelvisPos.y - terrain.centerY) / Math.max(1, params.gravity));
     const captureX = pelvisPos.x + pelvisVel.x * captureTime - footMidX;
     const captureZ = pelvisPos.z + pelvisVel.z * captureTime - footMidZ;
-    if (!params.recoverySteps || !grounded || ragdollMode || moveMag > 0.08 || landingTier > 0) {
+    if (!grounded || ragdollMode || moveMag > 0.08 || landingTier > 0) {
       this.recoveryHold = 0;
     } else if (Math.hypot(captureX, captureZ) > 0.23) {
       this.recoveryHold = 0.24;
@@ -2043,7 +2043,7 @@ export class GaitController {
         tractionFrame.triggerSlipStumble ||
         hitStun > 0.06 ||
         stumbleTimer > 0.06 ||
-        (params.recoverySteps && moveMag <= 0.08 && Math.hypot(captureX, captureZ) > 0.27 && horizSpeed > 0.55))
+        (moveMag <= 0.08 && Math.hypot(captureX, captureZ) > 0.27 && horizSpeed > 0.55))
     ) {
       const hasSlipPush = tractionFrame.exitedFast || tractionFrame.triggerSlipStumble;
       const pushDirX = hasSlipPush
@@ -2527,13 +2527,13 @@ export class GaitController {
 
     // Shift torso toward the current supporting leg, without moving foot targets.
     let supportLean = 0;
-    if (params.dynamicWeightTransfer && grounded && !ragdollMode && landingTier === 0 && !isStumbling && !pivotActive) {
+    if (grounded && !ragdollMode && landingTier === 0 && !isStumbling && !pivotActive) {
       const l = this.left.isSupported && !this.left.isSwing;
       const r = this.right.isSupported && !this.right.isSwing;
       if (l !== r) supportLean = (l ? -1 : 1) * 0.035 * this.strideWeight;
     }
     this.supportLean = dampValue(this.supportLean, supportLean, 10, dt);
-    if (params.dynamicWeightTransfer && !pivotActive) this.output.chestOffset.addScaledVector(right, this.supportLean);
+    if (!pivotActive) this.output.chestOffset.addScaledVector(right, this.supportLean);
 
     const dynNeckAngle = moveMag * dynRun * (dynLeanMaxRad * (0.42 / 0.82)) * dynAirScale;
     const neckY = THREE.MathUtils.lerp(this.anthropometry.neckLen, Math.cos(dynNeckAngle) * this.anthropometry.neckLen, dynRun);

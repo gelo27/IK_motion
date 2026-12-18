@@ -428,26 +428,6 @@ export function ControlDock({
               </div>
             </div>
 
-            <div className="mt-3 pt-3 border-t border-slate-700/60">
-              <div className="text-xs text-slate-400 mb-2">Експериментальна біомеханіка (вимкнено за замовчуванням)</div>
-              <div className="flex flex-wrap gap-2">
-                {([
-                  ['advancedBodyIK', 'Full Body IK'],
-                  ['dynamicWeightTransfer', 'Перенесення ваги'],
-                  ['recoverySteps', 'Кроки балансу'],
-                  ['proceduralLookAt', 'Погляд'],
-                  ['secondaryMotion', 'Інерція рухів'],
-                  ['animationLod', 'Animation LOD'],
-                ] as const).map(([key, label]) => (
-                  <button key={key} type="button" aria-pressed={!!params[key]}
-                    onClick={() => onUpdateParams({ [key]: !params[key] })}
-                    className={`px-2 py-1.5 rounded-lg border text-xs ${params[key] ? 'bg-sky-500/25 border-sky-400/40 text-sky-200' : 'bg-slate-800 border-slate-700 text-slate-300'}`}>
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             <div className="mt-3 pt-2.5 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
               <span>WASD / Стрілки — рух · Shift — біг · C — нахилитись · E — підняти куб · G — тягнути · V — сісти/встати · Пробіл — стрибок · R — регдол · F — м&apos;яч</span>
               <div className="flex items-center gap-1.5">
