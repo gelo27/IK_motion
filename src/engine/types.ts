@@ -80,6 +80,7 @@ export interface SimulationParams {
   quality: QualityPreset;
   soundEnabled: boolean;
   sweeperEnabled: boolean;
+  stumbleEnabled?: boolean;
   runStyle?: RunStyle;
   dynamicRunLean?: number;
 }

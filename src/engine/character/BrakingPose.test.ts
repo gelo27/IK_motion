@@ -12,7 +12,8 @@ const params: SimulationParams = {
   soundEnabled: false, sweeperEnabled: false, runStyle: 'dynamic',
 };
 
-function observeStop(yaw: number, releaseAfter: number, shove = 0) {
+function observeStop(yaw: number, releaseAfter: number, shove = 0, stumbleEnabled = true) {
+  const scenarioParams = { ...params, stumbleEnabled };
   const world = new CollisionWorld();
   world.addOBB(0,-0.5,0,80,1,80,0,0,0,'floor',0.9);
   const body = new RagdollPhysics(), gait = new GaitController();
@@ -39,7 +40,7 @@ function observeStop(yaw: number, releaseAfter: number, shove = 0) {
       if (shove) body.pelvis.vel.addScaledVector(right, shove);
     }
     const a = body.updateAnchors(gait.pelvisTwist,gait.shoulderTwist,gait.pelvicList);
-    const out = gait.update(dt,world,params,body.pelvis.pos,body.pelvis.vel,a.lHip,a.rHip,a.lShoulder,a.rShoulder,
+    const out = gait.update(dt,world,scenarioParams,body.pelvis.pos,body.pelvis.vel,a.lHip,a.rHip,a.lShoulder,a.rShoulder,
       a.fwd,a.right,released ? zero : direction,released ? 0 : 1,0,true,0,0,0,0,false,1,f*dt);
     const speed = released ? 0 : 5.27;
     body.applyActiveLocomotionForces(dt,params.gravity,params.stiffness,speed*direction.x,speed*direction.z,out,
@@ -110,5 +111,15 @@ test('a recoverable lateral trip after sprint takes a catch step instead of coll
     assert.ok(sample.minFootGap > 0.09 && sample.minKneeGap > 0.06, context);
     assert.ok(sample.maxBackwardBend < 0.09 && sample.maxLegStep < 0.15, context);
     assert.ok(sample.maxCatchVelocityError < 1e-6, context);
+  }
+});
+
+
+test('disabled stumble reaction leaves regular braking intact and does not enter a catch-step state', () => {
+  const braking = observeStop(0, 201, 0, false);
+  assert.ok(braking.states.includes('hard_stop') && braking.finalState === 'idle');
+  for (const impulse of [-3.2, 3.2]) {
+    const pushed = observeStop(0, 201, impulse, false);
+    assert.ok(!pushed.stumbling && !pushed.collapse && !pushed.sawCatchSwing);
   }
 });

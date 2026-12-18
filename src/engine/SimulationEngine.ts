@@ -163,7 +163,7 @@ export class SimulationEngine {
     onTelemetry?: (data: HudTelemetry) => void
   ) {
     this.container = container;
-    this.params = { ...initialParams };
+    this.params = { stumbleEnabled: false, ...initialParams };
     this.onTelemetry = onTelemetry;
 
     this.isSoftwareGl = detectSoftwareWebGL();
@@ -1644,7 +1644,7 @@ export class SimulationEngine {
         if (preImpactFlail > 0.35 && profile.tier < 2) {
           profile = classifyLandingImpact(4.6);
         }
-        if (preImpactFlail > 0.35 || horizImpact > 1.5 || impactSpeed >= 3.2) {
+        if (this.params.stumbleEnabled && (preImpactFlail > 0.35 || horizImpact > 1.5 || impactSpeed >= 3.2)) {
           this.ragdoll.stumbleTimer = Math.max(
             this.ragdoll.stumbleTimer,
             preImpactFlail > 0.45 || horizImpact > 1.8 ? 0.62 : 0.38
@@ -1682,7 +1682,7 @@ export class SimulationEngine {
             this.camShakeTrauma = Math.max(this.camShakeTrauma, 0.12);
           } else if (profile.tier === 3) {
             this.camShakeTrauma = Math.max(this.camShakeTrauma, Math.min(0.32, impactSpeed * 0.036));
-            if (impactSpeed >= 9.0) {
+            if (this.params.stumbleEnabled && impactSpeed >= 9.0) {
               this.ragdoll.stumbleTimer = Math.max(this.ragdoll.stumbleTimer, 0.42);
             }
           }
@@ -2138,22 +2138,24 @@ export class SimulationEngine {
             this.ragdoll.registerLimbImpact('torso', intoSpeed * 1.2);
             this.ragdoll.registerLimbImpact(sideDot >= 0 ? 'rArm' : 'lArm', intoSpeed * 1.35);
             this.gait.limbReflexes.triggerHitReflex(sideDot >= 0 ? 'rArm' : 'lArm', sideDot, intoSpeed * 1.25);
-            this.ragdoll.stumbleTimer = Math.max(this.ragdoll.stumbleTimer, 0.44);
             this.ragdoll.pelvis.vel.addScaledVector(wallHit.normal, 1.25);
             this.ragdoll.chest.vel.addScaledVector(wallHit.normal, 1.65);
-            this.gait.stumbleRecovery.trigger(
-              wallHit.normal.x,
-              wallHit.normal.z,
-              THREE.MathUtils.clamp(intoSpeed / 5.5, 0.42, 0.90),
-              this.ragdoll.pelvis.pos,
-              this.ragdoll.lFoot.pos,
-              this.ragdoll.rFoot.pos,
-              this.world,
-              this.params.gravity,
-              this.ragdoll.pelvis.vel,
-              anchors.right,
-              characterScale
-            );
+            if (this.params.stumbleEnabled) {
+              this.ragdoll.stumbleTimer = Math.max(this.ragdoll.stumbleTimer, 0.44);
+              this.gait.stumbleRecovery.trigger(
+                wallHit.normal.x,
+                wallHit.normal.z,
+                THREE.MathUtils.clamp(intoSpeed / 5.5, 0.42, 0.90),
+                this.ragdoll.pelvis.pos,
+                this.ragdoll.lFoot.pos,
+                this.ragdoll.rFoot.pos,
+                this.world,
+                this.params.gravity,
+                this.ragdoll.pelvis.vel,
+                anchors.right,
+                characterScale
+              );
+            }
             this.camShakeTrauma = Math.min(0.35, this.camShakeTrauma + 0.06);
             this.audio.playImpact(0.45);
           }
@@ -2271,8 +2273,8 @@ export class SimulationEngine {
             const sideDot = _v1.copy(n.pos).sub(this.ragdoll.chest.pos).dot(rightAxis) / 0.25;
             this.reactiveImpact.applyImpact(_v2.x, 0.12, _v2.z, impactSpeed, sideDot, n === this.ragdoll.head);
           }
-          this.ragdoll.stumbleTimer = Math.max(this.ragdoll.stumbleTimer, 0.56);
-          if (this.ragdoll.grounded && !this.ragdoll.ragdollMode) {
+          if (this.params.stumbleEnabled) this.ragdoll.stumbleTimer = Math.max(this.ragdoll.stumbleTimer, 0.56);
+          if (this.params.stumbleEnabled && this.ragdoll.grounded && !this.ragdoll.ragdollMode) {
             this.gait.stumbleRecovery.trigger(
               _v2.x + _tangent.x * 0.18,
               _v2.z + _tangent.z * 0.18,
@@ -2531,11 +2533,13 @@ export class SimulationEngine {
                 sideDot,
                 n === this.ragdoll.head
               );
-              this.ragdoll.stumbleTimer = Math.max(
-                this.ragdoll.stumbleTimer,
-                THREE.MathUtils.clamp(relV * 0.06, 0.34, 0.68)
-              );
-              if (this.ragdoll.grounded && !this.ragdoll.ragdollMode) {
+              if (this.params.stumbleEnabled) {
+                this.ragdoll.stumbleTimer = Math.max(
+                  this.ragdoll.stumbleTimer,
+                  THREE.MathUtils.clamp(relV * 0.06, 0.34, 0.68)
+                );
+              }
+              if (this.params.stumbleEnabled && this.ragdoll.grounded && !this.ragdoll.ragdollMode) {
                 this.gait.stumbleRecovery.trigger(
                   _v1.x,
                   _v1.z,

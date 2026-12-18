@@ -1424,6 +1424,8 @@ export class GaitController {
     this.output.edgeInstability = 0;
     this.output.unsupportedFallDir.set(0, 0, 0);
     this.output.stumbleShouldCollapse = false;
+    const stumbleEnabled = params.stumbleEnabled !== false;
+    if (!stumbleEnabled && this.stumbleRecovery.active) this.stumbleRecovery.reset();
     this.wallSlideActive = false;
     this.jumpLedgeLaunchRequested = false;
 
@@ -1875,7 +1877,7 @@ export class GaitController {
     const captureTime = Math.sqrt(Math.max(0.15, pelvisPos.y - terrain.centerY) / Math.max(1, params.gravity));
     const captureX = pelvisPos.x + pelvisVel.x * captureTime - footMidX;
     const captureZ = pelvisPos.z + pelvisVel.z * captureTime - footMidZ;
-    if (!grounded || ragdollMode || moveMag > 0.08 || landingTier > 0 || controlledBrake) {
+    if (!stumbleEnabled || !grounded || ragdollMode || moveMag > 0.08 || landingTier > 0 || controlledBrake) {
       this.recoveryHold = 0;
     } else if (Math.hypot(captureX, captureZ) > 0.23) {
       this.recoveryHold = 0.24;
@@ -1883,7 +1885,7 @@ export class GaitController {
       this.recoveryHold = Math.max(0, this.recoveryHold - dt);
     }
     const isStumbling =
-      grounded && (hitStun > 0.05 || stumbleTimer > 0.05 || this.recoveryHold > 0 || (!controlledBrake && moveMag <= 0.08 && comErrDist > 0.14));
+      stumbleEnabled && grounded && (hitStun > 0.05 || stumbleTimer > 0.05 || this.recoveryHold > 0 || (!controlledBrake && moveMag <= 0.08 && comErrDist > 0.14));
 
     if (isStumbling && moveMag <= 0.08) {
       const stepX = this.recoveryHold > 0 ? captureX : pelvisVel.x * 0.65 + comErrX * 1.6;
@@ -2033,7 +2035,7 @@ export class GaitController {
     }
 
     const stumbleEligible =
-      grounded &&
+      stumbleEnabled && grounded &&
       !ragdollMode &&
       !narrow &&
       !this.crawl.isCrawling &&
