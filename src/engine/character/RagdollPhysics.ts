@@ -1051,7 +1051,7 @@ export class RagdollPhysics {
     const lArmStiff = (gaitOut.mantleActive || gaitOut.climbActive || gaitOut.ropeActive || gaitOut.ladderActive || gaitOut.traversalOverrideActive || gaitOut.lHandContactActive || carrying ? 1.72 : armRunBoost + 0.25 * this.crawlFactor) * lArmTone;
     const rArmStiff = (gaitOut.mantleActive || gaitOut.climbActive || gaitOut.ropeActive || gaitOut.ladderActive || gaitOut.traversalOverrideActive || gaitOut.rHandContactActive || carrying ? 1.72 : armRunBoost + 0.25 * this.crawlFactor) * rArmTone;
     const isClimbingTraversal = !!(gaitOut.mantleActive || gaitOut.climbActive || gaitOut.ladderActive || gaitOut.traversalOverrideActive);
-    const armVelRef = isClimbingTraversal ? _v1.set(0, 0, 0) : _torsoVel;
+    const armVelRef = gaitOut.locomotionState === 'ladder_slide' ? gaitOut.climbTargetVel : isClimbingTraversal ? _v1.set(0, 0, 0) : _torsoVel;
     const lElbowVelRef = !isClimbingTraversal && gaitOut.lElbowVel ? gaitOut.lElbowVel : armVelRef;
     const lHandVelRef = !isClimbingTraversal && gaitOut.lHandVel ? gaitOut.lHandVel : armVelRef;
     const rElbowVelRef = !isClimbingTraversal && gaitOut.rElbowVel ? gaitOut.rElbowVel : armVelRef;
@@ -1168,8 +1168,8 @@ export class RagdollPhysics {
       this.keepSide(this.rKnee, this.pelvis, anchors.right, 1, half * 0.55);
       this.keepSide(this.lElbow, this.chest, anchors.right, -1, half * 0.6);
       this.keepSide(this.rElbow, this.chest, anchors.right, 1, half * 0.6);
-      if (!this.traversalHandActive[0]) this.keepSide(this.lHand, this.chest, anchors.right, -1, half * 0.2);
-      if (!this.traversalHandActive[1]) this.keepSide(this.rHand, this.chest, anchors.right, 1, half * 0.2);
+      if (this.ladderMode || !this.traversalHandActive[0]) this.keepSide(this.lHand, this.chest, anchors.right, -1, half * 0.2);
+      if (this.ladderMode || !this.traversalHandActive[1]) this.keepSide(this.rHand, this.chest, anchors.right, 1, half * 0.2);
       // Self-collisions
       this.pushOutOfSegment(this.lElbow, this.pelvis.pos, this.chest.pos, 0.175);
       this.pushOutOfSegment(this.lHand, this.pelvis.pos, this.chest.pos, 0.175);
@@ -1231,6 +1231,11 @@ export class RagdollPhysics {
             .addScaledVector(a.right, i === 0 ? -0.76 : 0.76)
             .addScaledVector(_upAxis, -0.56)
             .normalize();
+        } else if (this.ladderMode) {
+          // Rail palm normals point inward; they must not pull elbows across the torso.
+          this.traversalPole.copy(a.fwd).multiplyScalar(-0.45)
+            .addScaledVector(a.right, i === 0 ? -0.42 : 0.42)
+            .addScaledVector(_upAxis, -0.78).normalize();
         } else {
           this.traversalPole
             .copy(normal)

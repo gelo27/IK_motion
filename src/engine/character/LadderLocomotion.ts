@@ -531,7 +531,10 @@ export class LadderLocomotion {
     // 3. Advance progress along ladder axis
     const speedUp = lad.kind === 'rope_ladder' ? 1.05 * h : lad.kind === 'steep_ship' ? 1.24 * h : 1.15 * h;
     const speedDown = lad.kind === 'rope_ladder' ? 1.00 * h : 1.12 * h;
-    const climbRate = cmd > 0 ? cmd * speedUp : cmd < 0 ? cmd * speedDown : 0;
+    // A four-beat climb must not advance faster than the contact cycle can support.
+    const stepDur = lad.kind === 'rope_ladder' ? 0.15 : 0.115;
+    const contactSpeed = lad.rungSpacing / (2 * stepDur) * 0.76;
+    const climbRate = cmd > 0 ? cmd * Math.min(speedUp, contactSpeed) : cmd < 0 ? cmd * Math.min(speedDown, contactSpeed) : 0;
     this.progressS = THREE.MathUtils.clamp(
       this.progressS + climbRate * dt,
       bottomDismountS - 0.04 * h,
@@ -562,61 +565,51 @@ export class LadderLocomotion {
 
     // 5. 4-Beat Contralateral Limb Stepping (LHand -> RFoot -> RHand -> LFoot)
     const legReach = p.thighLen + p.shinLen;
-    const nomFootDrop = legReach * 0.80;
+    const nomFootDrop = legReach * 0.67;
     const nomFootS = THREE.MathUtils.clamp(this.progressS - nomFootDrop, 0.06, lad.length - 0.25);
     const nomHandS = THREE.MathUtils.clamp(this.progressS + 0.52 * h, 0.35, lad.length - 0.04);
-    const stepDur = lad.kind === 'rope_ladder' ? 0.21 : 0.165;
     const minLandDrop = legReach * 0.42;
 
     if (this.activeLimb === -1) {
       const moveSign = climbRate >= 0 ? 1 : -1;
       let bestScore = -Infinity;
-      let chosen: 0 | 1 | 2 | 3 = ((this.lastLimb + 1) % 4) as 0 | 1 | 2 | 3;
-
+      let chosen: 0 | 1 | 2 | 3 | null = null;
+      let chosenRung = 0;
       for (let k = 1; k <= 4; k++) {
         const idx = ((this.lastLimb + k) % 4) as 0 | 1 | 2 | 3;
         const idealS = LIMB_IS_HAND[idx] ? nomHandS : nomFootS;
         const lagS = (idealS - this.limbCurS[idx]) * moveSign;
+        const dirSign = climbRate > 0.05 ? 1 : climbRate < -0.05 ? -1 : 1;
+        const curRung = this.limbRungIdx[idx];
+        const partner = idx === 0 ? 2 : idx === 2 ? 0 : idx === 1 ? 3 : 1;
+        let nextRung = curRung + dirSign;
+        const leap = nextRung === this.limbRungIdx[partner] ? curRung + dirSign * 2 : nextRung;
+        // Only leapfrog if the destination can be reached without folding the leg.
+        const predPelvis = this.progressS + climbRate * stepDur * 0.55;
+        if (leap >= 0 && leap < lad.rungPositions.length &&
+            (LIMB_IS_HAND[idx] || dirSign < 0 || predPelvis - lad.rungPositions[leap] >= minLandDrop)) nextRung = leap;
+        if (nextRung < 0 || nextRung >= lad.rungPositions.length) continue;
+        if (!LIMB_IS_HAND[idx] && dirSign > 0 && predPelvis - lad.rungPositions[nextRung] < minLandDrop) continue;
         const score = lagS + (k === 1 ? 0.05 * h : 0);
         if (score > bestScore) {
           bestScore = score;
           chosen = idx;
+          chosenRung = nextRung;
         }
       }
-
-      if (Math.abs(climbRate) > 0.06 || bestScore > lad.rungSpacing * 0.85) {
-        const curRung = this.limbRungIdx[chosen];
-        const partnerIdx = (chosen === 0 ? 2 : chosen === 2 ? 0 : chosen === 1 ? 3 : 1) as 0 | 1 | 2 | 3;
-        const partnerRung = this.limbRungIdx[partnerIdx];
-        const dirSign = climbRate > 0.05 ? 1 : climbRate < -0.05 ? -1 : bestScore > 0 ? 1 : -1;
-
-        // Leapfrog or step rung-by-rung keeping left/right offset natural without over-folding ascending knees
-        let nextRung = curRung + dirSign;
-        if (nextRung === partnerRung && curRung + dirSign * 2 >= 0 && curRung + dirSign * 2 < lad.rungPositions.length) {
-          nextRung = curRung + dirSign * 2;
-        }
-        nextRung = THREE.MathUtils.clamp(nextRung, 0, lad.rungPositions.length - 1);
-
-        const predPelvisAtLand = this.progressS + climbRate * stepDur * 0.55;
-        const isValidFootStep =
-          LIMB_IS_HAND[chosen] ||
-          dirSign < 0 ||
-          predPelvisAtLand - lad.rungPositions[nextRung] >= minLandDrop;
-
-        if (nextRung !== curRung && isValidFootStep) {
-          this.activeLimb = chosen;
-          this.lastLimb = chosen;
-          this.swingT = 0;
-          this.limbFromPos[chosen].copy(this.limbPlantedPos[chosen]);
-          this.limbRungIdx[chosen] = nextRung;
-          this.computeLimbGoal(lad, chosen, nextRung, p, this.limbNextPos[chosen]);
-        }
+      if (chosen !== null && bestScore > (Math.abs(climbRate) > 0.06 ? 0.015 : lad.rungSpacing * 0.85)) {
+        this.activeLimb = chosen;
+        this.lastLimb = chosen;
+        this.swingT = 0;
+        this.limbFromPos[chosen].copy(this.limbPlantedPos[chosen]);
+        this.limbRungIdx[chosen] = chosenRung;
+        this.computeLimbGoal(lad, chosen, chosenRung, p, this.limbNextPos[chosen]);
       }
     }
 
     if (this.activeLimb !== -1) {
       const idx = this.activeLimb;
-      const speedScale = THREE.MathUtils.clamp(Math.abs(climbRate) / (1.05 * h), 0.85, 1.45);
+      const speedScale = THREE.MathUtils.clamp(Math.abs(climbRate) / (1.05 * h), 1.0, 1.45);
       this.swingT = Math.min(1, this.swingT + (dt / stepDur) * speedScale);
       const u = THREE.MathUtils.smoothstep(this.swingT, 0, 1);
       const arcOut = (LIMB_IS_HAND[idx] ? 0.095 : 0.085) * h * Math.sin(u * Math.PI);

@@ -502,3 +502,75 @@ test('GaitController + RagdollPhysics integrate ladder climbing frame cleanly wi
   assert.ok(Number.isFinite(ragdoll.pelvis.pos.y));
   assert.ok(ragdoll.pelvis.pos.y > initialPelvisY + 0.45, 'Physical pelvis should ascend ladder smoothly');
 });
+
+test('Long ladders keep both feet stepping through the entire ascent instead of dragging them behind the pelvis', () => {
+  const p = DEFAULT_ANTHROPOMETRY;
+  for (const height of [5.8, 12, 20]) {
+    const lad = createLadderDef({
+      id: 'long_test', kind: 'vertical_steel',
+      bottomCenter: new THREE.Vector3(0, 0.02, 0),
+      topCenter: new THREE.Vector3(0, height, 0),
+      outHoriz: new THREE.Vector3(0, 0, 1),
+      width: 0.52, rungSpacing: 0.30, topDeckY: height,
+      bottomFloorY: 0.02, topExtensionHeight: 0.85,
+    });
+    const loco = new LadderLocomotion();
+    const pelvis = new THREE.Vector3(0, 0.02 + p.standingPelvisHeight, 0.45);
+    const foot = pelvis.clone().setY(0.02 + p.footSoleOffset);
+    assert.ok(loco.tryEngage([lad], pelvis, new THREE.Vector3(0, 0, -1), 0.02,
+      true, false, 1, false, false, lad.climbFwd, 1, Math.PI, p, foot, foot));
+    let completed = false;
+    const steps = [0, 0];
+    for (let frame = 0; frame < 6000; frame++) {
+      const result = loco.update(1 / 120, p, pelvis, 1, 0);
+      pelvis.copy(loco.pose.targetPelvisPos);
+      if (loco.phase === 'climbing') {
+        for (const [j, limb, target] of [[0, 1, loco.pose.rFootTarget], [1, 3, loco.pose.lFootTarget]] as const) {
+          if (loco.activeLimb === limb) continue;
+          const goal = loco['limbPlantedPos'][limb];
+          assert.ok(target.distanceTo(goal) < 0.10, `${height}m foot ${j} lost reachable rung at ${frame}`);
+        }
+        if (loco.pose.rungEventStrength === 0.65) steps[loco.lastLimb === 1 ? 0 : 1]++;
+      }
+      if (result.completedTopOut) { completed = true; break; }
+    }
+    assert.ok(completed, `${height}m ladder must complete`);
+    assert.ok(steps.every(n => n >= Math.floor(height / 0.60) - 2), `Both feet must advance throughout the climb: ${steps}`);
+  }
+});
+
+test('Rail sliding and returning to rung descent maintain anatomically ordered physical limbs', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 60, 1, 60, 0, 0, 0, 'floor', 0.9);
+  for (const lad of makeArenaLadders().filter(l => l.supportsRailSlide)) {
+    const ragdoll = new RagdollPhysics();
+    const gait = new GaitController();
+    const p = ragdoll.anthropometry;
+    const pos = getLadderWorldPoint(lad, lad.length * 0.85, 0, 0.40, new THREE.Vector3());
+    const yaw = Math.atan2(lad.climbFwd.x, lad.climbFwd.z);
+    ragdoll.resetAt(pos.x, pos.y - p.standingPelvisHeight, pos.z, yaw);
+    gait.resetAt(ragdoll.lFoot.pos, ragdoll.rFoot.pos, ragdoll.lKnee.pos, ragdoll.rKnee.pos);
+    ragdoll.grounded = false;
+    assert.ok(gait.ladder.tryEngage([lad], ragdoll.pelvis.pos, ragdoll.pelvis.vel, lad.bottomFloorY,
+      false, false, 1, false, false, lad.climbFwd, 1, yaw, p, ragdoll.lFoot.pos, ragdoll.rFoot.pos));
+    const terrain = classifyTerrainProbe(0.02, 0.02, 0.02, 1, 1);
+    let slide = false, caught = false;
+    for (let i = 0; i < 140; i++) {
+      const dt = 1 / 120;
+      gait.ladder.update(dt, p, ragdoll.pelvis.pos, i < 8 ? 0 : -1, 0, i >= 8 && i < 35);
+      if (!gait.ladder.active) break;
+      const out = gait.applyLadderPose(gait.ladder.pose, terrain, dt);
+      if (out.locomotionState === 'ladder_slide') slide = true;
+      if (slide && out.locomotionState === 'ladder_descend') caught = true;
+      ragdoll.applyActiveLocomotionForces(dt, 18, 1, 0, 0, out, gait.left.targetPos, gait.left.footVel,
+        gait.left.kneeTarget, gait.left.kneeVel, gait.right.targetPos, gait.right.footVel,
+        gait.right.kneeTarget, gait.right.kneeVel, false, false);
+      ragdoll.integrateAndSolve(dt, 18, world, gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList, i * 8, undefined, true, true);
+      for (const [left, right] of [[ragdoll.lHand, ragdoll.rHand], [ragdoll.lElbow, ragdoll.rElbow],
+        [ragdoll.lFoot, ragdoll.rFoot], [ragdoll.lKnee, ragdoll.rKnee]]) {
+        assert.ok(right.pos.clone().sub(left.pos).dot(lad.climbRight) > 0, `${lad.id} limb ordering at frame ${i}`);
+      }
+    }
+    assert.ok(slide && caught, `${lad.id} must slide and catch the rungs`);
+  }
+});
