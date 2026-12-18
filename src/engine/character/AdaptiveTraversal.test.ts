@@ -6,6 +6,7 @@ import { createAnthropometry, DEFAULT_ANTHROPOMETRY, getBodyLandmarks } from './
 import {
   createEmptyAdaptiveProbe,
   evaluateAdaptiveObstacle,
+  maxUnassistedStepHeight,
   probeAdaptiveObstacle,
 } from './AdaptiveTraversal';
 
@@ -63,7 +64,7 @@ test('evaluateAdaptiveObstacle maps all 8 anatomical landmark tiers cleanly', ()
     anthropometry: p,
   });
   assert.equal(midThigh.tier, 'mid_thigh');
-  assert.equal(midThigh.action, 'weight_transfer_step_up');
+  assert.equal(midThigh.action, 'two_hand_mantle');
 
   const pelvisVault = evaluateAdaptiveObstacle({
     obstacleHeight: lm.pelvisHeight * 0.95,
@@ -162,7 +163,7 @@ test('Adaptive obstacle solver scales thresholds with character height & limb pr
   assert.equal(shortDecision.tier, 'chest');
   assert.equal(shortDecision.action, 'two_hand_mantle');
   assert.equal(tallDecision.tier, 'mid_thigh');
-  assert.equal(tallDecision.action, 'weight_transfer_step_up');
+  assert.equal(tallDecision.action, 'two_hand_mantle');
 
   // Landing space missing blocks thin vault
   const noLanding = evaluateAdaptiveObstacle({
@@ -200,4 +201,21 @@ test('probeAdaptiveObstacle detects thin waist rail and deep chest ledge in Coll
   assert.equal(probe.decision.tier, 'pelvis');
   assert.equal(probe.decision.action, 'vault');
   assert.equal(probe.decision.hasLandingSpace, true);
+});
+
+test('Unaided step height follows leg proportions and hands take over just above the limit', () => {
+  const short = createAnthropometry(1.45, 0.85);
+  const standard = DEFAULT_ANTHROPOMETRY;
+  const tall = createAnthropometry(2.15, 1.15);
+  assert.ok(maxUnassistedStepHeight(short) < maxUnassistedStepHeight(standard));
+  assert.ok(maxUnassistedStepHeight(standard) < maxUnassistedStepHeight(tall));
+  for (const anthropometry of [short, standard, tall]) {
+    const max = maxUnassistedStepHeight(anthropometry);
+    const evalHeight = (obstacleHeight: number) => evaluateAdaptiveObstacle({
+      obstacleHeight, obstacleDepth: 1.2, obstacleWidth: 2, approachSpeed: 1,
+      hasLandingSpace: true, hasTopSpace: true, headroomClear: true, anthropometry,
+    }).action;
+    assert.match(evalHeight(max - 0.01), /^(high_step|weight_transfer_step_up)$/);
+    assert.equal(evalHeight(max + 0.015), 'two_hand_mantle');
+  }
 });

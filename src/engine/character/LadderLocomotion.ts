@@ -454,7 +454,7 @@ export class LadderLocomotion {
     pelvisPos: THREE.Vector3,
     vertInput: number,
     latInput: number,
-    wantsFastSlide = false
+    wantsSprint = false
   ): { dismountedBottom: boolean; completedTopOut: boolean } {
     this.pose.rungEventKind = null;
     this.pose.rungEventStrength = 0;
@@ -472,9 +472,9 @@ export class LadderLocomotion {
       return this.updateMountTop(dt, p);
     }
     if (this.phase === 'sliding') {
-      return this.updateRailSlide(dt, p, vertInput, wantsFastSlide);
+      return this.updateRailSlide(dt, p, vertInput, wantsSprint);
     }
-    return this.updateClimbing(dt, p, pelvisPos, vertInput, latInput, wantsFastSlide);
+    return this.updateClimbing(dt, p, pelvisPos, vertInput, latInput, wantsSprint);
   }
 
   private updateClimbing(
@@ -483,7 +483,7 @@ export class LadderLocomotion {
     pelvisPos: THREE.Vector3,
     vertInput: number,
     latInput: number,
-    wantsFastSlide = false
+    wantsSprint = false
   ): { dismountedBottom: boolean; completedTopOut: boolean } {
     const lad = this.ladder!;
     const h = p.footSoleOffset / 0.08;
@@ -513,12 +513,12 @@ export class LadderLocomotion {
     }
 
     // 1b. Transition into fast outer-rail sliding when eligible and holding Sprint + Down
-    if (lad.supportsRailSlide && wantsFastSlide && cmd < -0.15 && this.progressS > bottomDismountS + 0.15 * h) {
+    if (lad.supportsRailSlide && wantsSprint && cmd < -0.15 && this.progressS > bottomDismountS + 0.15 * h) {
       this.phase = 'sliding';
       this.activeLimb = -1;
       this.slideSpeed = 1.45 * h;
       this.slideSoundTimer = 0.01;
-      return this.updateRailSlide(dt, p, vertInput, wantsFastSlide);
+      return this.updateRailSlide(dt, p, vertInput, wantsSprint);
     }
 
     // 2. Check top-out transition at upper rungs
@@ -529,21 +529,23 @@ export class LadderLocomotion {
     }
 
     // 3. Advance progress along ladder axis
+    const fastAscent = wantsSprint && cmd > 0.08;
+    const allowRungSkip = fastAscent || cmd < 0; // Preserve existing controlled descent.
     const speedUp = lad.kind === 'rope_ladder' ? 1.05 * h : lad.kind === 'steep_ship' ? 1.24 * h : 1.15 * h;
     const speedDown = lad.kind === 'rope_ladder' ? 1.00 * h : 1.12 * h;
     // A four-beat climb must not advance faster than the contact cycle can support.
-    const stepDur = lad.kind === 'rope_ladder' ? 0.15 : 0.115;
+    const stepDur = (lad.kind === 'rope_ladder' ? 0.15 : 0.115) * (fastAscent ? 0.86 : 1);
     const legReach = p.thighLen + p.shinLen;
     const armReach = p.upperArmLen + p.forearmLen;
     // Leave more extension reserve on swaying ladders.
     const maxFootSpan = legReach * (lad.isFlexible ? 0.65 : 0.71);
     const maxHandSpan = armReach * (lad.isFlexible ? 0.82 : 0.90);
-    const footStride = 2 * lad.rungSpacing <= maxFootSpan ? 2 : 1;
-    const handStride = 2 * lad.rungSpacing <= maxHandSpan ? 2 : 1;
+    const footStride = allowRungSkip && 2 * lad.rungSpacing <= maxFootSpan ? 2 : 1;
+    const handStride = allowRungSkip && 2 * lad.rungSpacing <= maxHandSpan ? 2 : 1;
     // One limb moves at a time. Count two hands and two feet, with shorter
     // spacing/limbs requiring more contacts for the same body displacement.
     const contactSpeed = lad.rungSpacing / (stepDur * (2 / footStride + 2 / handStride)) * 0.82;
-    const climbRate = cmd > 0 ? cmd * Math.min(speedUp, contactSpeed) : cmd < 0 ? cmd * Math.min(speedDown, contactSpeed) : 0;
+    const climbRate = cmd > 0 ? cmd * Math.min(speedUp * (fastAscent ? 1.36 : 1), contactSpeed) : cmd < 0 ? cmd * Math.min(speedDown, contactSpeed) : 0;
     this.progressS = THREE.MathUtils.clamp(
       this.progressS + climbRate * dt,
       bottomDismountS - 0.04 * h,
@@ -595,7 +597,7 @@ export class LadderLocomotion {
         if (nextRung < 0 || nextRung >= lad.rungPositions.length) continue;
 
         const leap = curRung + dirSign * 2;
-        const canConsiderLeap = leap > 0 && leap < lad.rungPositions.length - 1 &&
+        const canConsiderLeap = allowRungSkip && leap > 0 && leap < lad.rungPositions.length - 1 &&
           Math.abs(climbRate) > 0.06 &&
           Math.abs(lad.rungPositions[leap] - this.limbCurS[idx]) <= (isHand ? maxHandSpan : maxFootSpan) + 1e-6;
         if (canConsiderLeap) {
@@ -795,7 +797,7 @@ export class LadderLocomotion {
     dt: number,
     p: AnthropometryConfig,
     vertInput: number,
-    wantsFastSlide: boolean
+    wantsSprint: boolean
   ): { dismountedBottom: boolean; completedTopOut: boolean } {
     const lad = this.ladder!;
     const h = p.footSoleOffset / 0.08;
@@ -803,7 +805,7 @@ export class LadderLocomotion {
     const bottomDismountS = 0.58 * h;
 
     // If user releases Sprint or stops holding Down mid-ladder, grab back onto rungs cleanly
-    if (!lad.supportsRailSlide || !wantsFastSlide || cmd > -0.12) {
+    if (!lad.supportsRailSlide || !wantsSprint || cmd > -0.12) {
       this.phase = 'climbing';
       this.slideSpeed = 0;
       this.initLimbsAtPelvisS(lad, this.progressS, p);

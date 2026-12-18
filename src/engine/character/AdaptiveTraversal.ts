@@ -86,6 +86,15 @@ const ACTION_LABELS: Record<AdaptiveActionKind, string> = {
   blocked: 'Поза досяжністю / перешкода',
 };
 
+/** Gameplay limit for a controlled, foot-first step without hand support.
+ * Use the standing knee landmark and allow a small amount of thigh lift;
+ * the clearance reserve keeps the swing foot from using that entire margin.
+ */
+export function maxUnassistedStepHeight(p: AnthropometryConfig): number {
+  const scale = p.footSoleOffset / 0.08;
+  return p.footSoleOffset + p.shinLen + p.thighLen * 0.09 - 0.02 * scale;
+}
+
 /**
  * Pure proportional traversal classifier: evaluates obstacle height against
  * character body landmarks, approach speed, obstacle depth/width, limb lengths,
@@ -121,7 +130,7 @@ export function evaluateAdaptiveObstacle(input: AdaptiveObstacleInput): Adaptive
   } else if (obstacleHeight <= lm.midShinHeight) {
     tier = 'mid_shin';
     action = narrowStepOver && hasLandingSpace ? 'step_over' : 'high_step';
-  } else if (obstacleHeight <= lm.kneeHeight + legBonus * 0.35) {
+  } else if (obstacleHeight <= Math.min(lm.kneeHeight + legBonus * 0.35, maxUnassistedStepHeight(p))) {
     tier = 'knee';
     if (!headroomClear) {
       action = 'blocked';
@@ -142,7 +151,7 @@ export function evaluateAdaptiveObstacle(input: AdaptiveObstacleInput): Adaptive
     } else if (thinObstacle && hasLandingSpace && speedReadyForVault) {
       action = 'vault';
     } else if (hasTopSpace) {
-      action = 'weight_transfer_step_up';
+      action = obstacleHeight <= maxUnassistedStepHeight(p) ? 'weight_transfer_step_up' : 'two_hand_mantle';
     } else if (thinObstacle && hasLandingSpace) {
       action = 'vault';
     } else {

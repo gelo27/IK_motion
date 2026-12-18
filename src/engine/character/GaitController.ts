@@ -18,6 +18,7 @@ import { SurfaceTractionController } from './SurfaceTraction';
 import {
   createEmptyAdaptiveProbe,
   probeAdaptiveObstacle,
+  maxUnassistedStepHeight,
   type AdaptiveProbeResult,
 } from './AdaptiveTraversal';
 import {
@@ -193,6 +194,7 @@ export interface GaitFrameOutput {
   unsupportedFallDir: THREE.Vector3;
   stumbleShouldCollapse?: boolean;
   stepUpSpeedCap?: number;
+  stepUpPushAccel?: number;
   braceArrestNormal?: THREE.Vector3;
   braceArrestStrength?: number;
   tractionFactor?: number;
@@ -1457,6 +1459,7 @@ export class GaitController {
     this.output.unsupportedFallDir.set(0, 0, 0);
     this.output.stumbleShouldCollapse = false;
     this.output.stepUpSpeedCap = undefined;
+    this.output.stepUpPushAccel = undefined;
     const stumbleEnabled = params.stumbleEnabled !== false;
     if (!stumbleEnabled && this.stumbleRecovery.active) this.stumbleRecovery.reset();
     this.wallSlideActive = false;
@@ -1775,7 +1778,13 @@ export class GaitController {
       const standingH = p.standingPelvisHeight + p.spineLen + p.neckLen + 0.16;
 
       if (this.mantle.cooldown <= 0 && (grounded || pelvisVel.y >= -1.15)) {
-        probeClimbableLedge(world, pelvisPos, moveDir, refFloorY, this.ledgeProbe, p.standingPelvisHeight, maxLedgeH, standingH);
+        // A measured step beyond unaided knee height can use the existing hands-first mantle.
+        // Preserve the previous entry threshold when there is no usable adaptive probe.
+        const needsHands = grounded && this.adaptiveProbe.found && this.adaptiveProbe.decision.reachable &&
+          (this.adaptiveProbe.decision.action === 'two_hand_mantle' ||
+            this.adaptiveProbe.decision.action === 'one_hand_climb');
+        const minLedgeH = needsHands ? maxUnassistedStepHeight(p) : p.standingPelvisHeight;
+        probeClimbableLedge(world, pelvisPos, moveDir, refFloorY, this.ledgeProbe, minLedgeH, maxLedgeH, standingH);
         if (this.ledgeProbe.found && this.ledgeProbe.dist < 0.58) {
           this.wallClimb.engageTimer = 0;
           this.startMantle(world, pelvisPos, this.left.plantedPos, this.right.plantedPos, this.ledgeProbe);
@@ -2416,8 +2425,8 @@ export class GaitController {
 
     let desiredFloorY = terrain.centerY;
     if (raisedStep.phase > 0) {
-      const transfer = raisedStep.phase === 1 ? 0 : raisedStep.phase === 2
-        ? THREE.MathUtils.smoothstep(raisedStep.elapsed, 0, 0.32) : 1;
+      const transferTime = raisedStep.phase === 2 ? raisedStep.elapsed : 0.32 + raisedStep.elapsed;
+      const transfer = raisedStep.phase === 1 ? 0 : THREE.MathUtils.smoothstep(transferTime, 0, 0.37);
       desiredFloorY = THREE.MathUtils.lerp(raisedStep.ground, raisedStep.top, transfer);
     } else if (terrain.isStairAscent) {
       // Lookahead predicts the next tread for the foot, not the weight-bearing floor.
@@ -4440,7 +4449,8 @@ export class GaitController {
     const action = probe.decision.action;
     if (!probe.found || !probe.decision.reachable ||
         (action !== 'high_step' && action !== 'weight_transfer_step_up') ||
-        probe.dist > 0.57 * scale || probe.decision.obstacleDepth < 0.33 * scale) return;
+        probe.dist > 0.57 * scale || probe.decision.obstacleDepth < 0.33 * scale ||
+        probe.topY - ground > maxUnassistedStepHeight(this.anthropometry)) return;
     const step = this.raisedStep;
     step.dir.copy(direction).setY(0).normalize();
     const p = this.anthropometry;
@@ -4486,20 +4496,44 @@ export class GaitController {
     const contactLine = Math.max(step.leftGoal.dot(step.dir), step.rightGoal.dot(step.dir));
     const distanceToPlant = contactLine + 0.13 * scale - pelvis.dot(step.dir);
     this.output.stepUpSpeedCap = phase === 1 ? 0
-      : phase === 2 ? 1.25 * scale : THREE.MathUtils.clamp(distanceToPlant * 8, 0, 1.10 * scale);
-    const duration = phase === 3 ? 0.33 : 0.39;
+      : phase === 2 ? 1.25 * scale * THREE.MathUtils.smoothstep(step.elapsed, 0, 0.14)
+        : THREE.MathUtils.clamp(distanceToPlant * 8, 0, 1.25 * scale);
+    const duration = phase === 3 ? 0.31 : 0.37;
     const progress = Math.min(1, step.elapsed / duration);
+    const rear = step.lead < 0 ? actualRight : actualLeft;
+    const rearAnchor = step.lead < 0 ? step.right : step.left;
+    const effort = THREE.MathUtils.smoothstep(step.top - step.ground, 0.14 * scale,
+      maxUnassistedStepHeight(p));
+    // Push through the trailing toe only while the lead is supported and the
+    // trailing foot is still close to its old-floor contact. No extra lift in flight.
+    let push = 0;
+    if (phase === 2 && rear && rear.y <= rearAnchor.y + 0.078 * scale && rear.distanceToSquared(rearAnchor) < (0.14 * scale) ** 2 &&
+        this.hasRaisedStepSupport(world, actualLeft ?? step.leftGoal, actualRight ?? step.rightGoal)) {
+      _rayOrigin.copy(rear).addScaledVector(_upVec, 0.07 * scale);
+      if (world.raycast(_rayOrigin, _rayDown, 0.26 * scale, _footHit) &&
+          _footHit.normal.y >= 0.84 && Math.abs(_footHit.point.y - step.ground) <= 0.04 * scale) {
+        push = THREE.MathUtils.smoothstep(step.elapsed, 0.012, 0.075) *
+          (1 - THREE.MathUtils.smoothstep(step.elapsed, 0.15, 0.27));
+      }
+    }
+    this.output.stepUpPushAccel = push * THREE.MathUtils.lerp(1.5, 6.5, effort) * scale;
     const footPose = (foot: FootGaitState, hip: THREE.Vector3, start: THREE.Vector3, goal: THREE.Vector3) => {
       const isLead = foot.side === step.lead;
       const swings = (phase === 1 && isLead) || (phase === 3 && !isLead);
       const onTop = isLead ? phase >= 2 : phase === 3 && progress >= 1;
       if (swings) {
-        foot.targetPos.lerpVectors(start, goal, THREE.MathUtils.smoothstep(progress, 0.30, 0.82));
-        foot.targetPos.y = progress <= 0.47
-          ? THREE.MathUtils.lerp(start.y, step.lift, THREE.MathUtils.smoothstep(progress, 0, 0.40))
-          : THREE.MathUtils.lerp(step.lift, goal.y, THREE.MathUtils.smoothstep(progress, 0.67, 1));
+        foot.targetPos.lerpVectors(start, goal, THREE.MathUtils.smoothstep(progress, 0.28, 0.98));
+        foot.targetPos.y = progress <= 0.55
+          ? THREE.MathUtils.lerp(start.y, step.lift, THREE.MathUtils.smoothstep(progress, 0, 0.55))
+          : THREE.MathUtils.lerp(step.lift, goal.y, THREE.MathUtils.smoothstep(progress, 0.55, 1));
       } else {
         foot.targetPos.copy(onTop ? goal : start);
+        if (!isLead && push > 0) {
+          const heelAngle = push * THREE.MathUtils.lerp(0.14, 0.44, effort);
+          const toeRadius = 0.12 * scale;
+          foot.targetPos.y += Math.sin(heelAngle) * toeRadius;
+          foot.targetPos.addScaledVector(step.dir, (1 - Math.cos(heelAngle)) * toeRadius);
+        }
       }
       foot.isSwing = foot.wasSwing = swings;
       foot.locked = !swings;
@@ -4507,7 +4541,9 @@ export class GaitController {
       foot.supportGroundY = onTop && !swings ? step.top : step.ground;
       if (!swings) foot.plantedPos.copy(foot.targetPos);
       foot.yaw = dampAngle(foot.yaw, Math.atan2(fwd.x, fwd.z), 14, dt);
-      foot.pitch = dampValue(foot.pitch, swings && progress < 0.4 ? 0.20 : 0, 14, dt);
+      const pitch = !isLead && phase === 2 ? -push * THREE.MathUtils.lerp(0.14, 0.44, effort)
+        : swings && progress < 0.4 ? 0.20 : 0;
+      foot.pitch = dampValue(foot.pitch, pitch, 20, dt);
       foot.roll = dampValue(foot.roll, 0, 14, dt);
       foot.pivotPitch = 0;
       _poleHint.copy(fwd).addScaledVector(right, foot.side * 0.12).addScaledVector(_upVec, swings ? 0.20 : 0.06).normalize();
@@ -4519,6 +4555,9 @@ export class GaitController {
     if (phase === 2) {
       if (step.elapsed >= 0.32 && pelvis.y >= step.top + p.standingPelvisHeight - 0.14 * scale) {
         step.phase = 3;
+        // Lift the trailing foot from where it really ended up under load.
+        const trailing = step.lead < 0 ? actualRight : actualLeft;
+        if (trailing) (step.lead < 0 ? step.right : step.left).copy(trailing);
         step.elapsed = 0;
       } else if (step.elapsed > 0.72) {
         step.phase = 0;

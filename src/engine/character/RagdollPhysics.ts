@@ -1034,7 +1034,7 @@ export class RagdollPhysics {
       if (this.grounded) {
         const pyErr = gaitOut.targetPelvisY - this.pelvis.pos.y;
         const pvErr = gaitOut.targetPelvisVelY - this.pelvis.vel.y;
-        this.pelvis.vel.y += (pyErr * 340 * stiff + pvErr * 22) * dt;
+        this.pelvis.vel.y += (pyErr * 340 * stiff + pvErr * 22 + (gaitOut.stepUpPushAccel ?? 0)) * dt;
       }
     }
 

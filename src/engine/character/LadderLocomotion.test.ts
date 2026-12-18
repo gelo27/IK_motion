@@ -579,8 +579,8 @@ test('Rail sliding and returning to rung descent maintain anatomically ordered p
   }
 });
 
-test('Ladder gait matches rung stride to character reach and rung spacing in both directions', () => {
-  const climb = (height: number, spacing: number, direction: -1 | 1, legRatio = 1) => {
+test('Normal ascent follows each rung, Shift speeds up within reach, and descent keeps existing stride', () => {
+  const climb = (height: number, spacing: number, direction: -1 | 1, legRatio = 1, sprint = false) => {
     const p = createAnthropometry(height, legRatio);
     const ladder = createLadderDef({
       id: 'stride_test', kind: 'vertical_steel',
@@ -599,11 +599,11 @@ test('Ladder gait matches rung stride to character reach and rung spacing in bot
     const approach = topMount ? ladder.outHoriz : ladder.climbFwd;
     assert.ok(loco.tryEngage([ladder], pelvis, approach.clone(), floor, true, false,
       1, false, false, approach, 1, topMount ? 0 : Math.PI, p, foot, foot));
-    let completed = false, longest = 0, footMoves = 0, maxLockedError = 0;
+    let completed = false, longest = 0, footMoves = 0, maxLockedError = 0, completedAt = 0;
     const previous = loco['limbRungIdx'].slice();
     for (let i = 0; i < 2400; i++) {
       const wasClimbing = loco.phase === 'climbing';
-      const result = loco.update(1 / 120, p, pelvis, loco.phase === 'mount_top' ? 0 : direction, 0);
+      const result = loco.update(1 / 120, p, pelvis, loco.phase === 'mount_top' ? 0 : direction, 0, sprint);
       pelvis.copy(loco.pose.targetPelvisPos);
       if (wasClimbing && loco.phase === 'climbing') {
         for (const index of [1, 3] as const) {
@@ -621,10 +621,10 @@ test('Ladder gait matches rung stride to character reach and rung spacing in bot
         }
       }
       for (let limb = 0; limb < 4; limb++) previous[limb] = loco['limbRungIdx'][limb];
-      if (result.completedTopOut || result.dismountedBottom) { completed = true; break; }
+      if (result.completedTopOut || result.dismountedBottom) { completed = true; completedAt = i; break; }
     }
     assert.ok(completed && footMoves > 5, `height=${height}, spacing=${spacing}, direction=${direction}`);
-    return { longest, maxLockedError };
+    return { longest, maxLockedError, completedAt };
   };
   for (const dir of [1, -1] as const) {
     const short = climb(1.4, 0.30, dir);
@@ -632,9 +632,19 @@ test('Ladder gait matches rung stride to character reach and rung spacing in bot
     const wide = climb(2.2, 0.42, dir);
     const shortLegs = climb(2.2, 0.34, dir, 0.8);
     assert.equal(short.longest, 1);
-    assert.equal(tall.longest, 2);
+    assert.equal(tall.longest, dir > 0 ? 1 : 2);
     assert.equal(wide.longest, 1);
     assert.equal(shortLegs.longest, 1);
+    if (dir > 0) {
+      const shortFast = climb(1.4, 0.30, dir, 1, true);
+      const tallFast = climb(2.2, 0.30, dir, 1, true);
+      const wideFast = climb(2.2, 0.42, dir, 1, true);
+      assert.equal(shortFast.longest, 1);
+      assert.equal(tallFast.longest, 2);
+      assert.equal(wideFast.longest, 1);
+      assert.ok(shortFast.completedAt < short.completedAt);
+      assert.ok(tallFast.completedAt < tall.completedAt * 0.85);
+    }
     assert.ok([short, tall, wide, shortLegs].every(s => s.maxLockedError < 0.12),
       JSON.stringify({dir,short,tall,wide,shortLegs}));
   }
