@@ -599,6 +599,8 @@ export class GaitController {
   private prevHorizSpeed = 0;
   private smoothFwdAccel = 0;
   private startMoveTimer = 0;
+  private brakeGrace = 0;
+  private readonly brakeHeading = new THREE.Vector3();
 
   private output: GaitFrameOutput = {
     locomotionState: 'idle',
@@ -880,6 +882,8 @@ export class GaitController {
     this.prevHorizSpeed = 0;
     this.smoothFwdAccel = 0;
     this.startMoveTimer = 0;
+    this.brakeGrace = 0;
+    this.brakeHeading.set(0, 0, 0);
 
     const footFloorY = (lFootPos.y + rFootPos.y) * 0.5 - this.anthropometry.footSoleOffset;
     this.left.plantedPos.copy(lFootPos);
@@ -1466,6 +1470,18 @@ export class GaitController {
 
     const terrain = this.probeTerrain(world, pelvisPos, _moveNorm, moveMag > 0.08 || horizSpeed > 0.22);
     this.output.terrain = terrain;
+    if (!grounded || ragdollMode || landingTier > 0 || terrain.isSlope || terrain.isStairAscent || terrain.isStairDescent) {
+      this.brakeGrace = 0;
+    } else if (moveMag > 0.08) {
+      this.brakeHeading.copy(moveDir).setY(0).normalize();
+      this.brakeGrace = horizSpeed > 0.65 ? 0.42 : 0;
+    } else {
+      this.brakeGrace = Math.max(0, this.brakeGrace - dt);
+    }
+    const alongBrake = pelvisVel.x * this.brakeHeading.x + pelvisVel.z * this.brakeHeading.z;
+    const acrossBrake = Math.abs(pelvisVel.x * this.brakeHeading.z - pelvisVel.z * this.brakeHeading.x);
+    const controlledBrake = moveMag <= 0.08 && this.brakeGrace > 0 &&
+      alongBrake > -0.12 && acrossBrake < 0.52 && hitStun <= 0.05 && stumbleTimer <= 0.05;
     this.updateCeiling(world, pelvisPos, terrain.centerY, _moveNorm, horizSpeed, dt, grounded, airTime, ragdollMode, fwd, isCarrying);
 
     const charHScale = this.anthropometry.footSoleOffset / 0.08;
@@ -1859,7 +1875,7 @@ export class GaitController {
     const captureTime = Math.sqrt(Math.max(0.15, pelvisPos.y - terrain.centerY) / Math.max(1, params.gravity));
     const captureX = pelvisPos.x + pelvisVel.x * captureTime - footMidX;
     const captureZ = pelvisPos.z + pelvisVel.z * captureTime - footMidZ;
-    if (!grounded || ragdollMode || moveMag > 0.08 || landingTier > 0) {
+    if (!grounded || ragdollMode || moveMag > 0.08 || landingTier > 0 || controlledBrake) {
       this.recoveryHold = 0;
     } else if (Math.hypot(captureX, captureZ) > 0.23) {
       this.recoveryHold = 0.24;
@@ -1867,7 +1883,7 @@ export class GaitController {
       this.recoveryHold = Math.max(0, this.recoveryHold - dt);
     }
     const isStumbling =
-      grounded && (hitStun > 0.05 || stumbleTimer > 0.05 || this.recoveryHold > 0 || (moveMag <= 0.08 && comErrDist > 0.14));
+      grounded && (hitStun > 0.05 || stumbleTimer > 0.05 || this.recoveryHold > 0 || (!controlledBrake && moveMag <= 0.08 && comErrDist > 0.14));
 
     if (isStumbling && moveMag <= 0.08) {
       const stepX = this.recoveryHold > 0 ? captureX : pelvisVel.x * 0.65 + comErrX * 1.6;
@@ -2046,7 +2062,7 @@ export class GaitController {
       terrain.centerY, params.gravity, charHScale, isCarrying ? carry!.massKg : 0,
       isCarrying ? carry!.worldPos : undefined
     ) : 0;
-    const predictedStumble = Number.isFinite(supportError) &&
+    const predictedStumble = !controlledBrake && Number.isFinite(supportError) &&
       supportError > (moveMag > 0.08 ? 0.48 : 0.32) * charHScale &&
       (moveMag <= 0.08 ? horizSpeed > 0.7 : lateralDrift > 1.9);
     if (
@@ -2058,7 +2074,7 @@ export class GaitController {
         predictedStumble ||
         hitStun > 0.06 ||
         stumbleTimer > 0.06 ||
-        (moveMag <= 0.08 && Math.hypot(captureX, captureZ) > 0.27 && horizSpeed > 0.55))
+        (!controlledBrake && moveMag <= 0.08 && Math.hypot(captureX, captureZ) > 0.27 && horizSpeed > 0.55))
     ) {
       const hasSlipPush = tractionFrame.exitedFast || tractionFrame.triggerSlipStumble;
       const pushDirX = predictedStumble && moveMag > 0.08 && !hasSlipPush
@@ -2193,7 +2209,8 @@ export class GaitController {
       airTime,
       airFlailIntensity,
       braceBlend,
-      dynRun
+      dynRun,
+      controlledBrake
     );
     this.updateFoot(
       this.right,
@@ -2217,7 +2234,8 @@ export class GaitController {
       airTime,
       airFlailIntensity,
       braceBlend,
-      dynRun
+      dynRun,
+      controlledBrake
     );
 
     // Check single/double-leg edge overhang support (narrow beams, high ledges)
@@ -2812,8 +2830,8 @@ export class GaitController {
         applyStumbleArm(rShoulder, 1, this.output.rElbowTarget, this.output.rHandTarget);
       }
 
-      this.applyStumbleFootPose(this.left, stumbleFrame.left, lHip, fwd, right, dt);
-      this.applyStumbleFootPose(this.right, stumbleFrame.right, rHip, fwd, right, dt);
+      this.applyStumbleFootPose(this.left, stumbleFrame.left, lHip, fwd, right, dt, _prevCrawlLFoot, _prevCrawlLKnee);
+      this.applyStumbleFootPose(this.right, stumbleFrame.right, rHip, fwd, right, dt, _prevCrawlRFoot, _prevCrawlRKnee);
     }
 
     // GTA 4 Steep Slope Slide: surfer-brace foot stance + counterbalance arms
@@ -3614,7 +3632,9 @@ export class GaitController {
     hipPos: THREE.Vector3,
     fwd: THREE.Vector3,
     right: THREE.Vector3,
-    dt: number
+    dt: number,
+    previousFinalFoot: THREE.Vector3,
+    previousFinalKnee: THREE.Vector3,
   ): void {
     foot.supportGroundY = target.supported ? target.groundY : -10;
     foot.isSupported = target.supported;
@@ -3644,12 +3664,14 @@ export class GaitController {
       foot.targetPos,
       0.992,
       KNEE_LIMITS,
-      foot.prevKneePos
+      previousFinalKnee
     );
 
+    // The ordinary gait has already evaluated this frame. Derive spring
+    // feedforward from the pose that was actually used on the previous frame.
     const invDt = 1 / Math.max(1e-4, dt);
-    foot.footVel.copy(foot.targetPos).sub(foot.prevTargetPos).multiplyScalar(invDt);
-    foot.kneeVel.copy(foot.kneeTarget).sub(foot.prevKneePos).multiplyScalar(invDt);
+    foot.footVel.copy(foot.targetPos).sub(previousFinalFoot).multiplyScalar(invDt);
+    foot.kneeVel.copy(foot.kneeTarget).sub(previousFinalKnee).multiplyScalar(invDt);
     if (foot.footVel.lengthSq() > 576) foot.footVel.setLength(24);
     if (foot.kneeVel.lengthSq() > 576) foot.kneeVel.setLength(24);
     foot.prevTargetPos.copy(foot.targetPos);
@@ -4337,7 +4359,8 @@ export class GaitController {
     airTime = 0,
     airFlailIntensity = 0,
     braceBlend = 0,
-    dynRun = 0
+    dynRun = 0,
+    controlledBrake = false
   ): void {
     const p = (this.cycle + phaseOffset) % 1.0;
     const isSwing = grounded && this.strideWeight > 0.18 && p >= stanceRatio;
@@ -4628,7 +4651,10 @@ export class GaitController {
         const maxLockReach = Math.min((0.44 + 0.18 * dynRun) * legScale, Math.max(0.28 * legScale, strideHalf * 1.32));
         if (dx * dx + dz * dz > maxLockReach * maxLockReach) {
           const dist = Math.hypot(dx, dz);
-          const scale = maxLockReach / dist;
+          // Run stride and its nominal lock range shrink much faster than the
+          // body settles under braking. Do not teleport an already loaded foot.
+          const reach = controlledBrake ? Math.max(maxLockReach, dist - 1.6 * legScale * dt) : maxLockReach;
+          const scale = reach / dist;
           foot.plantedPos.x = hipPos.x + dx * scale;
           foot.plantedPos.z = hipPos.z + dz * scale;
         }

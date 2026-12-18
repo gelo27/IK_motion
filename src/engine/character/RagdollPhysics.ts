@@ -67,6 +67,7 @@ interface BodyCapsule {
   ownerA: PhysicsNode; ownerB: PhysicsNode;
   radius: number; group: number;
   trim: number;
+  distal: boolean;
 }
 
 export class RagdollPhysics {
@@ -121,10 +122,10 @@ export class RagdollPhysics {
   private readonly contactStartB = new THREE.Vector3();
   private capsules: BodyCapsule[] | null = null;
 
-  private solveBodyContacts(anchors: RigAnchors, legsOnly = false): void {
+  private solveBodyContacts(anchors: RigAnchors, active = false): void {
     if (!this.capsules) {
       const segment = (a: THREE.Vector3,b: THREE.Vector3,ownerA: PhysicsNode,ownerB: PhysicsNode,radius: number,group: number,trim=0): BodyCapsule =>
-        ({a,b,ownerA,ownerB,radius,group,trim});
+        ({a,b,ownerA,ownerB,radius,group,trim,distal: a === ownerA.pos && group >= 2});
       this.capsules = [
         segment(this.pelvis.pos,this.chest.pos,this.pelvis,this.chest,0.155,0),
         segment(this.head.pos,this.head.pos,this.head,this.head,0.15,1),
@@ -150,7 +151,9 @@ export class RagdollPhysics {
         const b=capsules[j];
         // Adjacent bones are intentionally connected, not independent colliders.
         if(a.group===b.group || (a.group===0 && b.group===1)) continue;
-        if(legsOnly && (a.group>3 || b.group>3 || (a.group<2 && b.group<2))) continue;
+        // Active poses already have dedicated torso and endpoint constraints.
+        // Add continuous contact where two limb shafts can cross between nodes.
+        if (active && (!a.distal || !b.distal || a.ownerA === a.ownerB || b.ownerA === b.ownerB)) continue;
         this.contactStartA.copy(a.a).lerp(a.b,a.trim);
         this.contactStartB.copy(b.a).lerp(b.b,b.trim);
         closestSegmentParameters(this.contactStartA,a.b,this.contactStartB,b.b,this.contactParams);
@@ -163,7 +166,13 @@ export class RagdollPhysics {
         if(distance>=minimum) continue;
         if(distance>1e-7) this.contactNormal.divideScalar(distance);
         else {
-          this.contactNormal.subVectors(b.b,b.a).cross(this.contactStartA.subVectors(a.b,a.a));
+          // Prefer the pre-step side at the crossing, so a zero distance does
+          // not choose either side arbitrarily and kick the limbs apart.
+          this.contactNormal.copy(b.ownerA.prevPos).lerp(b.ownerB.prevPos, u)
+            .sub(this.contactStartA.copy(a.ownerA.prevPos).lerp(a.ownerB.prevPos, t));
+          if (this.contactNormal.lengthSq() < 1e-9) {
+            this.contactNormal.subVectors(b.b,b.a).cross(this.contactStartA.subVectors(a.b,a.a));
+          }
           if(this.contactNormal.lengthSq()<1e-9) this.contactNormal.copy(anchors.right).multiplyScalar(j%2?1:-1);
           this.contactNormal.normalize();
         }
@@ -173,13 +182,17 @@ export class RagdollPhysics {
         const ga1=a.ownerB===a.ownerA?0:-wa1+(a.ownerB===b.ownerA?wb0:0)+(a.ownerB===b.ownerB?wb1:0);
         const gb0=b.ownerA===a.ownerA||b.ownerA===a.ownerB?0:wb0+(b.ownerA===b.ownerB?wb1:0);
         const gb1=b.ownerB===a.ownerA||b.ownerB===a.ownerB||b.ownerB===b.ownerA?0:wb1;
-        const denom=ga0*ga0*a.ownerA.invMass+ga1*ga1*a.ownerB.invMass+gb0*gb0*b.ownerA.invMass+gb1*gb1*b.ownerB.invMass;
+        const mA0 = a.ownerA.invMass, mB0 = b.ownerA.invMass;
+        // Do not move a hand fixed to a rung, rope or ledge.
+        const mA1 = active && a.group >= 4 && this.traversalHandActive[a.group - 4] ? 0 : a.ownerB.invMass;
+        const mB1 = active && b.group >= 4 && this.traversalHandActive[b.group - 4] ? 0 : b.ownerB.invMass;
+        const denom=ga0*ga0*mA0+ga1*ga1*mA1+gb0*gb0*mB0+gb1*gb1*mB1;
         if(denom<1e-9) continue;
-        const correction=Math.min(0.045*scale,Math.max(0,minimum-distance-0.002*scale))*0.85/denom;
-        a.ownerA.pos.addScaledVector(this.contactNormal,ga0*a.ownerA.invMass*correction);
-        a.ownerB.pos.addScaledVector(this.contactNormal,ga1*a.ownerB.invMass*correction);
-        b.ownerA.pos.addScaledVector(this.contactNormal,gb0*b.ownerA.invMass*correction);
-        b.ownerB.pos.addScaledVector(this.contactNormal,gb1*b.ownerB.invMass*correction);
+        const correction=Math.min((active ? 0.020 : 0.045)*scale,Math.max(0,minimum-distance-0.002*scale))*0.85/denom;
+        a.ownerA.pos.addScaledVector(this.contactNormal,ga0*mA0*correction);
+        a.ownerB.pos.addScaledVector(this.contactNormal,ga1*mA1*correction);
+        b.ownerA.pos.addScaledVector(this.contactNormal,gb0*mB0*correction);
+        b.ownerB.pos.addScaledVector(this.contactNormal,gb1*mB1*correction);
       }
     }
   }
@@ -1155,7 +1168,7 @@ export class RagdollPhysics {
       this.constrainShoulder(anchors.lShoulder, this.lElbow, anchors.fwd, this.ragdollMode ? 0.22 : 0.35);
       this.constrainShoulder(anchors.rShoulder, this.rElbow, anchors.fwd, this.ragdollMode ? 0.22 : 0.35);
 
-      // Full segment contacts only during ragdoll/recovery; preserve existing gait.
+      // Passive ragdoll resolves all capsules; active poses retain explicit contacts.
       if (this.ragdollMode) {
         this.solveBodyContacts(anchors);
       } else {
@@ -1184,6 +1197,7 @@ export class RagdollPhysics {
       this.separateSegmentMid(anchors.lHip, this.lKnee, anchors.rHip, this.rKnee, 0.19);
       this.separateSegmentMid(this.lKnee.pos, this.lFoot, this.rKnee.pos, this.rFoot, 0.18);
       this.separateNodes(this.lHand, this.rHand, 0.15);
+      if (iter >= iterations - 2) this.solveBodyContacts(anchors, true);
       }
 
       // World OBB sphere constraints
@@ -1528,7 +1542,11 @@ export class RagdollPhysics {
       if (dist > 1e-5) {
         node.pos.addScaledVector(_diff, (minD - dist) / dist);
       } else {
-        node.pos.x += minD;
+        // Resolve a centered node toward its anatomical side, not world +X.
+        const left = node === this.lKnee || node === this.lFoot || node === this.lElbow || node === this.lHand;
+        _diff.copy(this.anchors.right).addScaledVector(_v1, -this.anchors.right.dot(_v1) / lenSq);
+        if (_diff.lengthSq() <= 1e-9) _diff.copy(this.anchors.fwd).addScaledVector(_v1, -this.anchors.fwd.dot(_v1) / lenSq);
+        if (_diff.lengthSq() > 1e-9) node.pos.addScaledVector(_diff.normalize(), left ? -minD : minD);
       }
     }
   }

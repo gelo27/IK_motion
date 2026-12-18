@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { GaitController } from './GaitController';
 import type { RagdollPhysics } from './RagdollPhysics';
+import { fitLimbCapsule } from '../math/limbCapsule';
 
 const _dir = new THREE.Vector3();
 const _mid = new THREE.Vector3();
@@ -224,15 +225,6 @@ export class HumanoidRig {
     }
   }
 
-  // Extend only the visible capsule to the contact radius. Its proximal
-  // end stays at the joint and the physics/IK endpoints remain unchanged.
-  private orientTerminal(group: THREE.Group, tip: THREE.Vector3, joint: THREE.Vector3,
-                         length: number, radius: number, geometryLength: number): void {
-    this.orientBetween(group, tip, joint);
-    group.position.addScaledVector(_dir, -radius * 0.5);
-    group.scale.y = (length + radius) / geometryLength;
-  }
-
   public sync(ragdoll: RagdollPhysics, gait: GaitController, showIkDebug: boolean, alpha = 1, frameDt = 0): void {
     const a = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
     const t = THREE.MathUtils.clamp(alpha, 0, 1);
@@ -253,11 +245,11 @@ export class HumanoidRig {
     this.pelvisMesh.scale.setScalar(h);
     this.neckMesh.scale.set(h, p.neckLen / 0.30, h);
     this.headGroup.scale.setScalar(h);
-    this.lThigh.scale.set(h, p.thighLen / 0.43, h);
+    this.lThigh.scale.set(h, 1, h);
     this.rThigh.scale.copy(this.lThigh.scale);
     this.lShin.scale.set(h, 1, h);
     this.rShin.scale.copy(this.lShin.scale);
-    this.lUpperArm.scale.set(h, p.upperArmLen / 0.28, h);
+    this.lUpperArm.scale.set(h, 1, h);
     this.rUpperArm.scale.copy(this.lUpperArm.scale);
     this.lForearm.scale.set(h, 1, h);
     this.rForearm.scale.copy(this.lForearm.scale);
@@ -378,17 +370,15 @@ export class HumanoidRig {
       }
     }
 
-    // Legs (notice orientBetween aligns local +Y from pA to pB, so knee->hip keeps top collar at hip)
-    this.orientBetween(this.lThigh, lKnee, lHip);
-    this.orientTerminal(this.lShin, lFoot, lKnee, p.shinLen, p.footSoleOffset, 0.464);
-    this.orientBetween(this.rThigh, rKnee, rHip);
-    this.orientTerminal(this.rShin, rFoot, rKnee, p.shinLen, p.footSoleOffset, 0.464);
-
-    // Arms
-    this.orientBetween(this.lUpperArm, lElbow, lShoulder);
-    this.orientTerminal(this.lForearm, lHand, lElbow, p.forearmLen, 0.06 * h, 0.316);
-    this.orientBetween(this.rUpperArm, rElbow, rShoulder);
-    this.orientTerminal(this.rForearm, rHand, rElbow, p.forearmLen, 0.06 * h, 0.316);
+    // Fit capsules to the interpolated joint endpoints, not rest-pose bone lengths.
+    fitLimbCapsule(this.lThigh, lHip, lKnee, 0.496, 0.025 * h, 0.025 * h);
+    fitLimbCapsule(this.lShin, lKnee, lFoot, 0.464, 0, p.footSoleOffset);
+    fitLimbCapsule(this.rThigh, rHip, rKnee, 0.496, 0.025 * h, 0.025 * h);
+    fitLimbCapsule(this.rShin, rKnee, rFoot, 0.464, 0, p.footSoleOffset);
+    fitLimbCapsule(this.lUpperArm, lShoulder, lElbow, 0.356, 0.02 * h, 0.02 * h);
+    fitLimbCapsule(this.lForearm, lElbow, lHand, 0.316, 0, 0.06 * h);
+    fitLimbCapsule(this.rUpperArm, rShoulder, rElbow, 0.356, 0.02 * h, 0.02 * h);
+    fitLimbCapsule(this.rForearm, rElbow, rHand, 0.316, 0, 0.06 * h);
 
     // Ground Contact Shadow Disc (shifts forward under horizontal torso while crawling)
     const heightAboveFloor = Math.max(0, pelvis.y - ragdoll.groundY - 0.85);

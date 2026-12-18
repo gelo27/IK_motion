@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { CollisionWorld } from '../world/CollisionWorld';
+import { closestSegmentParameters } from '../math/segmentContact';
 import { GaitController } from './GaitController';
 import { RagdollPhysics } from './RagdollPhysics';
 import type { SimulationParams } from '../types';
@@ -1711,3 +1712,30 @@ test('Carried cube mass scales horizontal inertia and maintains balanced stance 
 
 
 
+
+
+test('active contact separates crossing forearms without moving held hands', () => {
+  const body = new RagdollPhysics();
+  body.resetAt(0, 0.02, 0, 0);
+  body.lElbow.pos.set(-0.22, 1.05, 0.05);
+  body.lHand.pos.set(0.14, 1.05, 0.32);
+  body.rElbow.pos.set(0.24, 1.05, 0.06);
+  body.rHand.pos.set(-0.14, 1.05, 0.31);
+  body.lElbow.prevPos.copy(body.lElbow.pos).add(new THREE.Vector3(0, -0.04, 0));
+  body.rElbow.prevPos.copy(body.rElbow.pos).add(new THREE.Vector3(0, 0.04, 0));
+  body.lHand.prevPos.copy(body.lHand.pos);
+  body.rHand.prevPos.copy(body.rHand.pos);
+  const leftHand = body.lHand.pos.clone(), rightHand = body.rHand.pos.clone();
+  const params = new THREE.Vector2();
+  const gap = () => {
+    closestSegmentParameters(body.lElbow.pos, body.lHand.pos, body.rElbow.pos, body.rHand.pos, params);
+    return body.lElbow.pos.clone().lerp(body.lHand.pos, params.x)
+      .distanceTo(body.rElbow.pos.clone().lerp(body.rHand.pos, params.y));
+  };
+  assert.ok(gap() < 1e-8, 'test must start with an actual shaft intersection');
+  body['traversalHandActive'][0] = body['traversalHandActive'][1] = true;
+  const anchors = body.updateAnchors(0, 0, 0);
+  for (let i = 0; i < 6; i++) body['solveBodyContacts'](anchors, true);
+  assert.ok(gap() > 0.095, `forearms still overlap: ${gap()}`);
+  assert.ok(body.lHand.pos.equals(leftHand) && body.rHand.pos.equals(rightHand));
+});
