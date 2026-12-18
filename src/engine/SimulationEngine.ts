@@ -1,3 +1,4 @@
+import { shouldReleaseLoad } from './character/BalancePrediction';
 import { createAnthropometry } from './character/BiomechanicsConfig';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -599,6 +600,7 @@ export class SimulationEngine {
     ) {
       return false;
     }
+    if (this.gait.stumbleRecovery.active || this.ragdoll.hitStun > 0.1) return false;
     const crate = this.findNearestReachableCrate(false);
     if (!crate) return false;
     if (crate.massKg >= 16) {
@@ -965,7 +967,12 @@ export class SimulationEngine {
       this.pendingHeavyLiftCrate = null;
     }
 
-    if (this.carriedCrate && (this.ragdoll.ragdollMode || this.ragdoll.hitStun > 0.35)) {
+    if (this.carriedCrate && shouldReleaseLoad(
+      this.ragdoll.ragdollMode, this.ragdoll.hitStun,
+      this.gait.stumbleRecovery.active ? this.gait.stumbleRecovery.severity : 0,
+      this.gait.stumbleRecovery.active ? this.gait.stumbleRecovery.consecutiveUnsupportedSteps : 0,
+      this.ragdoll.pelvis.vel.dot(this.ragdoll.anchors.right), this.carriedCrate.massKg / 30
+    )) {
       this.dropCarriedCrate(true);
     }
     this.syncCarryLoadState();
@@ -1428,6 +1435,8 @@ export class SimulationEngine {
       !terrainProbe.isStairDescent &&
       this.ragdoll.landingTier === 0 &&
       this.ragdoll.hitStun <= 0.1 &&
+      this.ragdoll.stumbleTimer <= 0.06 &&
+      !this.gait.stumbleRecovery.active &&
       this.ragdoll.getUpBlend > 0.9;
 
     this.gait.momentumPivot.tryTrigger(
@@ -1869,6 +1878,7 @@ export class SimulationEngine {
       !gaitOut.traversalOverrideActive
     ) {
       const hSpd = Math.hypot(this.ragdoll.pelvis.vel.x, this.ragdoll.pelvis.vel.z);
+      if (this.carriedCrate) this.dropCarriedCrate(true);
       this.ragdoll.ragdollMode = true;
       this.ragdoll.grounded = false;
       this.ragdoll.autoRecoverEligible = true;

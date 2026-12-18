@@ -10,6 +10,7 @@ import { DEFAULT_ANTHROPOMETRY, type TerrainProbeResult } from './BiomechanicsCo
 import { LadderLocomotion, type LadderFramePose } from './LadderLocomotion';
 import type { RopeFramePose } from './RopeLocomotion';
 import { MomentumPivotController } from './MomentumPivot';
+import { predictSupportError } from './BalancePrediction';
 import { StumbleRecoveryController, type StumbleFootTarget } from './StumbleRecovery';
 import { LimbReflexController } from './LimbReflexes';
 import { SurfaceTractionController } from './SurfaceTraction';
@@ -2018,7 +2019,6 @@ export class GaitController {
     const stumbleEligible =
       grounded &&
       !ragdollMode &&
-      !isCarrying &&
       !narrow &&
       !this.crawl.isCrawling &&
       this.crouchPhase <= 0.12 &&
@@ -2035,23 +2035,42 @@ export class GaitController {
       !slopeSlideActive &&
       getUpBlend > 0.9;
 
+    // Predict instability before an actual impact. During intentional motion,
+    // only unexpected sideways drift should interrupt the normal gait.
+    const lateralDrift = moveMag > 0.08
+      ? Math.abs(pelvisVel.x * moveDir.z - pelvisVel.z * moveDir.x)
+      : 0;
+    const supportError = stumbleEligible ? predictSupportError(
+      pelvisPos, pelvisVel, this.left.plantedPos, this.right.plantedPos,
+      this.left.isSupported && !this.left.isSwing, this.right.isSupported && !this.right.isSwing,
+      terrain.centerY, params.gravity, charHScale, isCarrying ? carry!.massKg : 0,
+      isCarrying ? carry!.worldPos : undefined
+    ) : 0;
+    const predictedStumble = Number.isFinite(supportError) &&
+      supportError > (moveMag > 0.08 ? 0.48 : 0.32) * charHScale &&
+      (moveMag <= 0.08 ? horizSpeed > 0.7 : lateralDrift > 1.9);
     if (
       stumbleEligible &&
       !this.stumbleRecovery.active &&
       this.stumbleRecovery.cooldown <= 0 &&
       (tractionFrame.exitedFast ||
         tractionFrame.triggerSlipStumble ||
+        predictedStumble ||
         hitStun > 0.06 ||
         stumbleTimer > 0.06 ||
         (moveMag <= 0.08 && Math.hypot(captureX, captureZ) > 0.27 && horizSpeed > 0.55))
     ) {
       const hasSlipPush = tractionFrame.exitedFast || tractionFrame.triggerSlipStumble;
-      const pushDirX = hasSlipPush
+      const pushDirX = predictedStumble && moveMag > 0.08 && !hasSlipPush
+        ? pelvisVel.x - moveDir.x * (pelvisVel.x * moveDir.x + pelvisVel.z * moveDir.z)
+        : hasSlipPush
         ? tractionFrame.slipPushX
         : Math.abs(pelvisVel.x) + Math.abs(pelvisVel.z) > 0.25
           ? pelvisVel.x
           : comErrX;
-      const pushDirZ = hasSlipPush
+      const pushDirZ = predictedStumble && moveMag > 0.08 && !hasSlipPush
+        ? pelvisVel.z - moveDir.z * (pelvisVel.x * moveDir.x + pelvisVel.z * moveDir.z)
+        : hasSlipPush
         ? tractionFrame.slipPushZ
         : Math.abs(pelvisVel.x) + Math.abs(pelvisVel.z) > 0.25
           ? pelvisVel.z
@@ -2788,8 +2807,10 @@ export class GaitController {
         outElbow.lerp(_wallElbowGoal, sevW);
         outHand.lerp(_clampedHand, sevW);
       };
-      applyStumbleArm(lShoulder, -1, this.output.lElbowTarget, this.output.lHandTarget);
-      applyStumbleArm(rShoulder, 1, this.output.rElbowTarget, this.output.rHandTarget);
+      if (!isCarrying) {
+        applyStumbleArm(lShoulder, -1, this.output.lElbowTarget, this.output.lHandTarget);
+        applyStumbleArm(rShoulder, 1, this.output.rElbowTarget, this.output.rHandTarget);
+      }
 
       this.applyStumbleFootPose(this.left, stumbleFrame.left, lHip, fwd, right, dt);
       this.applyStumbleFootPose(this.right, stumbleFrame.right, rHip, fwd, right, dt);
@@ -3084,7 +3105,7 @@ export class GaitController {
     }
 
     // Beam balance lateral arm spread
-    if (this.beamBlend > 0.03 && grounded && !isCarrying && !narrow && !this.crawl.isCrawling) {
+    if (this.beamBlend > 0.03 && !stumbleActive && grounded && !isCarrying && !narrow && !this.crawl.isCrawling) {
       for (const side of [-1, 1] as const) {
         const shoulder = side < 0 ? lShoulder : rShoulder;
         const outElbow = side < 0 ? this.output.lElbowTarget : this.output.rElbowTarget;
@@ -3107,7 +3128,7 @@ export class GaitController {
     }
 
     // Idle wall lean arm bracing
-    if (this.wallLeanBlend > 0.03 && grounded && !isCarrying && !narrow && !this.crawl.isCrawling && this.wallLeanProbe.found) {
+    if (this.wallLeanBlend > 0.03 && !stumbleActive && grounded && !isCarrying && !narrow && !this.crawl.isCrawling && this.wallLeanProbe.found) {
       const leanSide: -1 | 1 = this.wallLeanProbe.side === 1 ? 1 : -1;
       const shoulder = leanSide < 0 ? lShoulder : rShoulder;
       const outElbow = leanSide < 0 ? this.output.lElbowTarget : this.output.rElbowTarget;
@@ -3420,14 +3441,14 @@ export class GaitController {
       state = 'duck_under';
     } else if (this.crouchPhase > 0.18 && this.crawl.crawlBlend < 0.30) {
       state = 'crouch';
+    } else if (stumbleActive) {
+      state = 'stumble';
     } else if (this.beamBlend > 0.40) {
       state = 'beam_balance';
     } else if (this.wallLeanBlend > 0.45 && horizSpeed < 0.25 && moveMag <= 0.08) {
       state = 'wall_lean';
     } else if (pivotActive) {
       state = 'pivot_turn';
-    } else if (stumbleActive) {
-      state = 'stumble';
     } else if (slopeSlideActive) {
       state = 'slope_slide';
     } else if (

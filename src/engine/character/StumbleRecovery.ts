@@ -214,7 +214,10 @@ export class StumbleRecoveryController {
     const sideDot = _stepRight.x * pelvisRight.x + _stepRight.z * pelvisRight.z;
     if (sideDot < 0) _stepRight.negate();
 
-    const stanceHalfWidth = (0.19 + 0.09 * this.severity) * charScale;
+    const lateralSpeed = Math.abs(pelvisVel.dot(pelvisRight));
+    const lateralBias = Math.abs(this.stumbleDir.dot(pelvisRight));
+    const stanceHalfWidth = (0.19 + 0.09 * this.severity +
+      0.035 * lateralBias * Math.min(1, lateralSpeed / 3)) * charScale;
     let targetX = capX + this.stumbleDir.x * overshoot + _stepRight.x * side * stanceHalfWidth;
     let targetZ = capZ + this.stumbleDir.z * overshoot + _stepRight.z * side * stanceHalfWidth;
 
@@ -228,7 +231,7 @@ export class StumbleRecoveryController {
     const dx = targetX - pelvisPos.x;
     const dz = targetZ - pelvisPos.z;
     const dist = Math.hypot(dx, dz);
-    const maxStepDist = legReach * 0.64;
+    const maxStepDist = legReach * (0.64 + 0.10 * lateralBias * Math.min(1, lateralSpeed / 3));
     if (dist > maxStepDist && dist > 1e-4) {
       targetX = pelvisPos.x + (dx / dist) * maxStepDist;
       targetZ = pelvisPos.z + (dz / dist) * maxStepDist;
@@ -292,7 +295,7 @@ export class StumbleRecoveryController {
       this.rGroundY = floorY;
     }
 
-    this.stepDuration = THREE.MathUtils.clamp(0.26 - this.severity * 0.065, 0.17, 0.28);
+    this.stepDuration = THREE.MathUtils.clamp(0.26 - this.severity * 0.065 - 0.025 * lateralBias * Math.min(1, lateralSpeed / 3), 0.16, 0.28);
   }
 
   public step(
