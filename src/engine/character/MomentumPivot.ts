@@ -16,6 +16,8 @@ export interface MomentumPivotState {
   entryDir: THREE.Vector3;
   exitDir: THREE.Vector3;
   plantSpot: THREE.Vector3;
+  plantStart: THREE.Vector3;
+  plantReady: boolean;
   skidSoundEmitted: boolean;
   driveSoundEmitted: boolean;
 }
@@ -54,6 +56,8 @@ export class MomentumPivotController {
     entryDir: new THREE.Vector3(0, 0, 1),
     exitDir: new THREE.Vector3(0, 0, -1),
     plantSpot: new THREE.Vector3(),
+    plantStart: new THREE.Vector3(),
+    plantReady: false,
     skidSoundEmitted: false,
     driveSoundEmitted: false,
   };
@@ -81,6 +85,7 @@ export class MomentumPivotController {
   public reset(): void {
     this.state.active = false;
     this.state.progress = 0;
+    this.state.plantReady = false;
     this.state.cooldown = 0;
     this.state.skidSoundEmitted = false;
     this.state.driveSoundEmitted = false;
@@ -120,18 +125,19 @@ export class MomentumPivotController {
     const mx = moveDirX / moveLen;
     const mz = moveDirZ / moveLen;
 
-    // Dot < -0.28 means > ~106 deg sharp reversal against momentum
+    // Cut turns and reversals need braking before the new direction gains speed.
     const dot = vx * mx + vz * mz;
-    if (dot > -0.28) return false;
+    if (dot > (speed >= 3.6 * Math.sqrt(Math.max(0.7, charScale)) ? 0.14 : -0.37)) return false;
 
     // Cross Y determines turn side; fall back to slight right turn on exact 180 deg
-    const crossY = vx * mz - vz * mx;
+    const crossY = vz * mx - vx * mz;
     const turnSign: -1 | 1 = crossY >= 0 ? 1 : -1;
 
     this.state.active = true;
     this.state.progress = 0;
+    this.state.plantReady = false;
     this.state.entrySpeed = speed;
-    this.state.duration = THREE.MathUtils.clamp(0.32 + speed * 0.042, 0.38, 0.56);
+    this.state.duration = THREE.MathUtils.clamp(0.28 + speed * 0.03, 0.37, 0.49);
     this.state.turnSign = turnSign;
     this.state.plantSide = turnSign > 0 ? -1 : 1;
     this.state.entryDir.set(vx, 0, vz);
@@ -155,7 +161,7 @@ export class MomentumPivotController {
     eligible: boolean
   ): MomentumPivotFrame {
     const f = this.frame;
-    f.justStarted = false;
+    f.justStarted = this.state.active && this.state.progress === 0;
     f.emitSkidStep = false;
     f.emitDriveStep = false;
 
@@ -196,18 +202,18 @@ export class MomentumPivotController {
     f.active = true;
     f.t = t;
 
-    // 1. Velocity envelope: carry momentum along entryDir -> zero at t=0.46 -> drive out along exitDir
-    const brakeT = THREE.MathUtils.smoothstep(t, 0.0, 0.48);
+    // Braking spends less distance, then drive starts only if still requested.
+    const brakeT = 1 - Math.pow(1 - THREE.MathUtils.clamp(t / 0.52, 0, 1), 2);
     const entryCarry = this.state.entrySpeed * (1 - brakeT);
-    const driveT = THREE.MathUtils.smoothstep(t, 0.44, 1.0);
-    const driveGoal = Math.max(this.state.entrySpeed * 0.72, targetExitSpeed);
-    const exitSpeed = driveGoal * driveT;
+    const driveT = THREE.MathUtils.smoothstep(t, 0.43, 1.0);
+    const requestedExit = liveMoveMag > 0.08 ? Math.max(0, targetExitSpeed) : 0;
+    const exitSpeed = requestedExit * driveT;
 
     f.desiredVx = this.state.entryDir.x * entryCarry + this.state.exitDir.x * exitSpeed;
     f.desiredVz = this.state.entryDir.z * entryCarry + this.state.exitDir.z * exitSpeed;
 
     // 2. Yaw whip: torso/hips delay during initial skid plant, then whip smoothly through turnSign
-    const yawBlend = THREE.MathUtils.smoothstep(t, 0.14, 0.84);
+    const yawBlend = THREE.MathUtils.smoothstep(t, 0.13, 0.87);
     let yawDiff = wrapAngle(this.state.exitYaw - this.state.entryYaw);
     // Keep rotation side consistent if near exact 180 deg
     if (Math.abs(Math.abs(yawDiff) - Math.PI) < 0.25) {
@@ -227,14 +233,14 @@ export class MomentumPivotController {
     f.chestBrakeFwd = (-0.17 * f.skidAmount) + (0.14 * f.driveAmount);
     // Bank strongly inward into the curve around peak yaw angular velocity
     const bankBell = Math.sin(THREE.MathUtils.clamp((t - 0.12) / 0.72, 0, 1) * Math.PI);
-    f.chestBankLat = this.state.turnSign * 0.145 * bankBell * speedScale;
+    f.chestBankLat = this.state.turnSign * 0.092 * bankBell * speedScale;
 
     // 5. Head leads the turn early (looks toward exitDir) & shoulders twist against hips
     const headLeadBlend = THREE.MathUtils.smoothstep(t, 0.05, 0.58);
     f.headLookYaw = wrapAngle(this.state.entryYaw + yawDiff * headLeadBlend - f.targetYaw);
     const whipWave = Math.sin(t * Math.PI * 1.15);
-    f.torsoTwist = -this.state.turnSign * 0.34 * whipWave * speedScale;
-    f.pelvisTwist = this.state.turnSign * 0.24 * whipWave * speedScale;
+    f.torsoTwist = -this.state.turnSign * 0.26 * whipWave * speedScale;
+    f.pelvisTwist = this.state.turnSign * 0.18 * whipWave * speedScale;
     f.pelvicList = this.state.turnSign * 0.032 * bankBell * speedScale;
 
     if (!this.state.skidSoundEmitted && t >= 0.08) {

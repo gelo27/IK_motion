@@ -511,21 +511,7 @@ export class ArenaBuilder {
         topDeckY: 2.40,
         bottomFloorY: 0.02,
       }),
-      // 3) Steep ship companionway ladder (~29 deg lean) with flat treads & twin handrails
-      createLadderDef({
-        id: 'steep_ship',
-        kind: 'steep_ship',
-        bottomCenter: new THREE.Vector3(-21.6, 0.02, -4.88),
-        topCenter: new THREE.Vector3(-21.6, 2.00, -5.98),
-        outHoriz: new THREE.Vector3(0, 0, 1),
-        width: 0.62,
-        rungSpacing: 0.29,
-        topDeckY: 2.00,
-        bottomFloorY: 0.02,
-        hasSideHandrails: true,
-        handrailOutOffset: 0.62,
-      }),
-      // 4) Hanging flexible rope ladder with wooden rungs & physical sway
+      // 3) Hanging flexible rope ladder with wooden rungs & physical sway
       createLadderDef({
         id: 'rope_ladder',
         kind: 'rope_ladder',

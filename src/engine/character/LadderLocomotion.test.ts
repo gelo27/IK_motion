@@ -9,7 +9,7 @@ import {
   type LadderDef,
 } from '../world/LadderBuilder';
 import { CollisionWorld } from '../world/CollisionWorld';
-import { DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
+import { createAnthropometry, DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
 import { GaitController, classifyTerrainProbe } from './GaitController';
 import { LadderLocomotion } from './LadderLocomotion';
 import { RagdollPhysics } from './RagdollPhysics';
@@ -572,5 +572,66 @@ test('Rail sliding and returning to rung descent maintain anatomically ordered p
       }
     }
     assert.ok(slide && caught, `${lad.id} must slide and catch the rungs`);
+  }
+});
+
+test('Ladder gait matches rung stride to character reach and rung spacing in both directions', () => {
+  const climb = (height: number, spacing: number, direction: -1 | 1, legRatio = 1) => {
+    const p = createAnthropometry(height, legRatio);
+    const ladder = createLadderDef({
+      id: 'stride_test', kind: 'vertical_steel',
+      bottomCenter: new THREE.Vector3(0, 0, 0), topCenter: new THREE.Vector3(0, 6, 0),
+      outHoriz: new THREE.Vector3(0, 0, 1), width: 0.52, rungSpacing: spacing,
+      bottomFloorY: 0, topDeckY: 6, topExtensionHeight: 0.85,
+    });
+    const topMount = direction < 0;
+    const loco = new LadderLocomotion();
+    const pelvis = topMount
+      ? ladder.topCenter.clone().addScaledVector(ladder.climbFwd, 0.55)
+      : new THREE.Vector3(0, 0, 0.45);
+    const floor = topMount ? ladder.topDeckY : 0;
+    pelvis.y = floor + p.standingPelvisHeight;
+    const foot = pelvis.clone().setY(floor + p.footSoleOffset);
+    const approach = topMount ? ladder.outHoriz : ladder.climbFwd;
+    assert.ok(loco.tryEngage([ladder], pelvis, approach.clone(), floor, true, false,
+      1, false, false, approach, 1, topMount ? 0 : Math.PI, p, foot, foot));
+    let completed = false, longest = 0, footMoves = 0, maxLockedError = 0;
+    const previous = loco['limbRungIdx'].slice();
+    for (let i = 0; i < 2400; i++) {
+      const wasClimbing = loco.phase === 'climbing';
+      const result = loco.update(1 / 120, p, pelvis, loco.phase === 'mount_top' ? 0 : direction, 0);
+      pelvis.copy(loco.pose.targetPelvisPos);
+      if (wasClimbing && loco.phase === 'climbing') {
+        for (const index of [1, 3] as const) {
+          const now = loco['limbRungIdx'][index];
+          const change = (now - previous[index]) * direction;
+          if (change > 0) {
+            assert.ok(change <= 2, 'can skip at most one rung');
+            longest = Math.max(longest, change);
+            footMoves++;
+          }
+          if (loco.activeLimb !== index && loco.progressS > 1.5 && loco.progressS < 4.5) {
+            const target = index === 1 ? loco.pose.rFootTarget : loco.pose.lFootTarget;
+            maxLockedError = Math.max(maxLockedError, target.distanceTo(loco['limbPlantedPos'][index]));
+          }
+        }
+      }
+      for (let limb = 0; limb < 4; limb++) previous[limb] = loco['limbRungIdx'][limb];
+      if (result.completedTopOut || result.dismountedBottom) { completed = true; break; }
+    }
+    assert.ok(completed && footMoves > 5, `height=${height}, spacing=${spacing}, direction=${direction}`);
+    return { longest, maxLockedError };
+  };
+  for (const dir of [1, -1] as const) {
+    const short = climb(1.4, 0.30, dir);
+    const tall = climb(2.2, 0.30, dir);
+    const wide = climb(2.2, 0.42, dir);
+    const shortLegs = climb(2.2, 0.34, dir, 0.8);
+    assert.equal(short.longest, 1);
+    assert.equal(tall.longest, 2);
+    assert.equal(wide.longest, 1);
+    assert.equal(shortLegs.longest, 1);
+    assert.ok([short, tall, wide, shortLegs].every(s => s.maxLockedError < 0.12),
+      JSON.stringify({dir,short,tall,wide,shortLegs}));
   }
 });

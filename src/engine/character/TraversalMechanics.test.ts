@@ -12,6 +12,7 @@ import {
   probeWallLean,
 } from './EnvironmentSensor';
 import { DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
+import { canAdvanceLandingRoll } from './TraversalMechanics';
 import type { LedgeProbeResult } from './EnvironmentSensor';
 import type { SimulationParams } from '../types';
 
@@ -348,7 +349,7 @@ test('Step-over over 0.46m knee hurdle resolves without blocked conflict and cle
   assert.ok(maxFootY > 0.46 + DEFAULT_ANTHROPOMETRY.footSoleOffset);
 });
 
-test('Landing roll exponentially dissipates high-drop horizontal force and protects head clearance', () => {
+test('Landing roll dissipates the impact, protects the head, and retains exit momentum', () => {
   const world = new CollisionWorld();
   world.addOBB(0, -0.5, 0, 40, 1.0, 40, 0, 0, 0, 'floor', 0.9);
   const dt = 1 / 120;
@@ -379,9 +380,32 @@ test('Landing roll exponentially dissipates high-drop horizontal force and prote
 
   assert.equal(sawRollState, true);
   assert.equal(gait.roll.active, false);
-  assert.ok(gait.roll.currentHorizSpeed < initialSpeed * 0.25);
+  assert.ok(gait.roll.currentHorizSpeed < initialSpeed * 0.5);
+  assert.ok(gait.roll.exitSpeed >= 1.2);
+  assert.ok(gait.roll.targetPelvisPos.z > 1.2);
   assert.ok(minPelvisY < 0.50);
   assert.ok(minHeadY >= 0.18);
+});
+
+test('landing-roll travel guard rejects a low block, a torso-height obstacle, and a ledge', () => {
+  const p = new THREE.Vector3(0, 0.8, 0);
+  const dir = new THREE.Vector3(0, 0, 1);
+  const floor = () => {
+    const world = new CollisionWorld();
+    world.addOBB(0, -0.5, 0, 8, 1, 8, 0, 0, 0, 'floor');
+    return world;
+  };
+  const open = floor();
+  assert.ok(canAdvanceLandingRoll(open, p, dir, 0, 0.6, 1, true));
+  const low = floor();
+  low.addOBB(0, 0.12, 0.65, 1, 0.24, 0.2, 0, 0, 0, 'stone');
+  assert.equal(canAdvanceLandingRoll(low, p, dir, 0, 0.6, 1, false), false);
+  const tall = floor();
+  tall.addOBB(0, 1.14, 0.65, 1, 0.35, 0.2, 0, 0, 0, 'stone');
+  assert.equal(canAdvanceLandingRoll(tall, p, dir, 0, 0.6, 1, true), false);
+  const edge = new CollisionWorld();
+  edge.addOBB(0, -0.5, -2, 4, 1, 4.85, 0, 0, 0, 'floor');
+  assert.equal(canAdvanceLandingRoll(edge, p, dir, 0, 0.6, 1, false), false);
 });
 
 test('Natural Euphoria ragdoll reacts actively to fall and settles cleanly without NaNs', () => {

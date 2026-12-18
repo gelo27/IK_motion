@@ -14,6 +14,8 @@ const _rayDir = new THREE.Vector3();
 const _handGoal = new THREE.Vector3();
 const _elbowGoal = new THREE.Vector3();
 const _pole = new THREE.Vector3();
+const _rollSweepStart = new THREE.Vector3();
+const _rollSweepEnd = new THREE.Vector3();
 const _hit: RaycastHit = { dist: 0, point: new THREE.Vector3(), normal: new THREE.Vector3(), collider: null as never };
 
 export interface VaultState {
@@ -686,6 +688,9 @@ export interface RollState {
   dir: THREE.Vector3;
   targetYaw: number;
   initialHorizSpeed: number;
+  retainedSpeed: number;
+  exitSpeed: number;
+  entryHeight: number;
   currentHorizSpeed: number;
   impactSpeed: number;
   shoulderSide: -1 | 1;
@@ -705,6 +710,9 @@ export function createRollState(): RollState {
     dir: new THREE.Vector3(0, 0, 1),
     targetYaw: 0,
     initialHorizSpeed: 0,
+    retainedSpeed: 0,
+    exitSpeed: 0,
+    entryHeight: 0,
     currentHorizSpeed: 0,
     impactSpeed: 0,
     shoulderSide: 1,
@@ -740,13 +748,34 @@ export function beginRoll(
   const absorbedFromFall = impactSpeed * 0.36;
   r.initialHorizSpeed = THREE.MathUtils.clamp(Math.max(horizSpeed * 0.90, absorbedFromFall), 3.1, 5.9) * scale;
   r.currentHorizSpeed = r.initialHorizSpeed;
+  r.retainedSpeed = THREE.MathUtils.clamp(0.85 + horizSpeed * 0.20, 0.90, 1.90) * scale;
+  r.exitSpeed = 0;
+  r.entryHeight = Math.max(floorY + 0.47 * scale, Math.min(pelvisPos.y, floorY + p.standingPelvisHeight));
 
   r.targetPelvisPos.set(
     pelvisPos.x,
-    Math.max(floorY + 0.42 * scale, Math.min(pelvisPos.y, floorY + p.standingPelvisHeight * 0.86)),
+    r.entryHeight,
     pelvisPos.z
   );
   r.targetPelvisVel.set(r.dir.x * r.initialHorizSpeed, -Math.min(2.2, impactSpeed * 0.18), r.dir.z * r.initialHorizSpeed);
+}
+
+/** Guard the actual rolling/coasting footprint against obstacles and unsupported floor. */
+export function canAdvanceLandingRoll(
+  world: CollisionWorld, position: THREE.Vector3, dir: THREE.Vector3,
+  floorY: number, distance: number, scale: number, upright: boolean,
+): boolean {
+  _rollSweepStart.set(position.x, floorY + 0.29 * scale, position.z);
+  _rollSweepEnd.copy(_rollSweepStart).addScaledVector(dir, distance);
+  if (world.capsuleBlocked(_rollSweepStart, _rollSweepEnd, 0.30 * scale, floorY + 0.055 * scale)) return false;
+  if (upright) {
+    _rollSweepStart.y = _rollSweepEnd.y = floorY + 1.08 * scale;
+    if (world.capsuleBlocked(_rollSweepStart, _rollSweepEnd, 0.26 * scale, floorY + 0.055 * scale)) return false;
+  }
+  _rollSweepEnd.set(position.x, floorY + 0.5 * scale, position.z).addScaledVector(dir, distance + 0.10 * scale);
+  const support = world.raycast(_rollSweepEnd, _down, 0.72 * scale, _hit);
+  return !!support && support.normal.y > 0.65 &&
+    support.point.y >= floorY - 0.20 * scale && support.point.y <= floorY + 0.15 * scale;
 }
 
 export function stepRollPose(
@@ -780,18 +809,14 @@ export function stepRollPose(
   _fwd.copy(r.dir);
   _right.set(_fwd.z, 0, -_fwd.x).normalize();
 
-  // Force dissipation curve: strong roll impulse at touchdown -> smooth decay into controlled exit jog
-  const decayK = 2.45;
-  r.currentHorizSpeed = r.initialHorizSpeed * Math.exp(-decayK * t);
-
-  // Stop forward travel before penetrating solid vertical walls
-  _rayOrig.set(r.targetPelvisPos.x, r.floorY + 0.45 * scale, r.targetPelvisPos.z);
-  const wallAhead = world.raycast(_rayOrig, _fwd, 0.48 * scale, _hit);
-  let advanceDist = r.currentHorizSpeed * dt;
-  if (wallAhead && Math.abs(wallAhead.normal.y) < 0.35 && wallAhead.dist < 0.42 * scale) {
-    advanceDist = 0;
-    r.currentHorizSpeed *= 0.4;
-  }
+  // Dissipate the impact without decaying all the way to a standstill.
+  // A normalized exponential has precisely the retained speed at the handoff.
+  const tail = Math.exp(-2.5);
+  const factor = (Math.exp(-2.5 * t) - tail) / (1 - tail);
+  const wantedSpeed = THREE.MathUtils.lerp(r.retainedSpeed, r.initialHorizSpeed, factor);
+  const canAdvance = canAdvanceLandingRoll(world, r.targetPelvisPos, _fwd, r.floorY, wantedSpeed * dt, scale, t > 0.72);
+  const advanceDist = canAdvance ? wantedSpeed * dt : 0;
+  r.currentHorizSpeed = advanceDist / Math.max(dt, 1e-4);
 
   const nextX = r.targetPelvisPos.x + _fwd.x * advanceDist;
   const nextZ = r.targetPelvisPos.z + _fwd.z * advanceDist;
@@ -809,7 +834,7 @@ export function stepRollPose(
   let targetPelvisY: number;
   if (t < 0.22) {
     const u = THREE.MathUtils.smoothstep(t, 0, 0.22);
-    targetPelvisY = THREE.MathUtils.lerp(r.floorY + p.standingPelvisHeight * 0.72, tuckY, u);
+    targetPelvisY = THREE.MathUtils.lerp(r.entryHeight, tuckY, u);
   } else if (t < 0.66) {
     const midRoll = Math.sin(((t - 0.22) / 0.44) * Math.PI);
     targetPelvisY = tuckY + 0.05 * scale * midRoll;
@@ -818,22 +843,14 @@ export function stepRollPose(
     targetPelvisY = THREE.MathUtils.lerp(tuckY, standY, riseU);
   }
 
-  r.targetPelvisPos.set(nextX, targetPelvisY, nextZ);
-  const invDt = 1 / Math.max(1e-4, dt);
-  r.targetPelvisVel.set(
-    (nextX - prevX) * invDt,
-    (targetPelvisY - prevY) * invDt,
-    (nextZ - prevZ) * invDt
-  );
-
-  // Full diagonal parkour shoulder-roll pitch: 0.45 rad -> 2*PI + 0.24 rad -> 0.14 rad
+  // Full diagonal shoulder roll: keep the angle continuous through recovery.
   let pitch: number;
-  if (t < 0.18) {
-    pitch = THREE.MathUtils.lerp(0.42, 1.35, THREE.MathUtils.smoothstep(t, 0, 0.18));
+  if (t < 0.20) {
+    pitch = THREE.MathUtils.lerp(0.10, 1.35, THREE.MathUtils.smoothstep(t, 0, 0.20));
   } else if (t < 0.72) {
-    pitch = THREE.MathUtils.lerp(1.35, Math.PI * 2 + 0.26, THREE.MathUtils.smoothstep(t, 0.18, 0.72));
+    pitch = THREE.MathUtils.lerp(1.35, Math.PI * 2 + 0.26, THREE.MathUtils.smoothstep(t, 0.20, 0.72));
   } else {
-    pitch = THREE.MathUtils.lerp(0.26, 0.10, THREE.MathUtils.smoothstep(t, 0.72, 1.0));
+    pitch = Math.PI * 2 + THREE.MathUtils.lerp(0.26, 0.10, THREE.MathUtils.smoothstep(t, 0.72, 1.0));
   }
 
   const tuckEnvelope = Math.sin(THREE.MathUtils.clamp((t - 0.10) / 0.66, 0, 1) * Math.PI);
@@ -841,19 +858,24 @@ export function stepRollPose(
   outChestOffset
     .set(0, Math.cos(pitch) * p.spineLen, 0)
     .addScaledVector(_fwd, Math.sin(pitch) * p.spineLen)
-    .addScaledVector(_right, latShoulderTilt);
+    .addScaledVector(_right, latShoulderTilt)
+    .setLength(p.spineLen);
 
   // Head tucks diagonally away from leading shoulder while staying clear of the ground plane
-  const headPitch = pitch + 0.48 * tuckEnvelope;
+  const headPitch = pitch + 0.90 * tuckEnvelope;
   outHeadOffset
     .set(0, Math.cos(headPitch) * p.neckLen, 0)
     .addScaledVector(_fwd, Math.sin(headPitch) * p.neckLen)
-    .addScaledVector(_right, -r.shoulderSide * 0.08 * scale * tuckEnvelope);
-  const estHeadWorldY = r.targetPelvisPos.y + outChestOffset.y + outHeadOffset.y;
-  const minHeadWorldY = r.floorY + 0.21 * scale;
-  if (estHeadWorldY < minHeadWorldY) {
-    outHeadOffset.y += minHeadWorldY - estHeadWorldY;
-  }
+    .addScaledVector(_right, -r.shoulderSide * 0.08 * scale * tuckEnvelope)
+    .setLength(p.neckLen);
+  // Raise the rolling body when inverted instead of telescoping the neck
+  // or letting the collision solver repeatedly push its head out of the floor.
+  targetPelvisY = Math.max(targetPelvisY,
+    r.floorY + 0.17 * scale - outChestOffset.y,
+    r.floorY + 0.21 * scale - outChestOffset.y - outHeadOffset.y);
+  r.targetPelvisPos.set(nextX, targetPelvisY, nextZ);
+  const invDt = 1 / Math.max(1e-4, dt);
+  r.targetPelvisVel.set((nextX - prevX) * invDt, (targetPelvisY - prevY) * invDt, (nextZ - prevZ) * invDt);
 
   // Arms: diagonal breakfall slap at entry (0..0.28) -> tight tuck -> forward balance uncoil
   const slapBlend = t < 0.28 ? Math.sin((t / 0.28) * Math.PI) : 0;
@@ -931,6 +953,8 @@ export function stepRollPose(
   r.rFootSpot.copy(outRFoot);
 
   if (t >= 1.0) {
+    r.exitSpeed = canAdvance && canAdvanceLandingRoll(world, r.targetPelvisPos, _fwd, r.floorY, 0.24 * scale, scale, true)
+      ? r.retainedSpeed : 0;
     r.active = false;
     r.cooldown = 0.55;
   }

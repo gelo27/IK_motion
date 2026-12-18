@@ -231,3 +231,52 @@ test('GaitController emits start_move, stop, turn_in_place, and inertial accel/b
   assert.equal(stopOut.locomotionState, 'stop');
 });
 
+
+test('running right-angle cut uses short braking, leads right, and does not launch after release', () => {
+  const piv = new MomentumPivotController();
+  assert.equal(piv.tryTrigger(0, 5.4, 1, 0, 1, 0, true), true);
+  assert.equal(piv.state.turnSign, 1);
+  assert.equal(piv.state.plantSide, -1);
+  const dt = 1 / 120;
+  let carried = 0;
+  let sawBrake = false;
+  for (let i = 0; i < 80; i++) {
+    const inputHeld = i < 10;
+    const f = piv.step(dt, inputHeld ? 5.4 : 0, 1, 0, inputHeld ? 1 : 0, true);
+    if (!f.active) break;
+    carried += Math.max(0, f.desiredVz) * dt;
+    if (f.t >= 0.42) sawBrake ||= f.desiredVz < 0.2;
+    assert.ok(f.targetYaw >= -1e-6, 'yaw must take the requested right turn');
+    assert.ok(f.desiredVx < 1e-6, 'released input must not produce a drive step');
+  }
+  assert.ok(sawBrake);
+  assert.ok(carried < 0.46, `braking command carried ${carried.toFixed(3)}m`);
+});
+
+test('outside foot holds a fixed ground plant while hips move through a pivot', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 20, 1, 20, 0, 0, 0, 'floor');
+  const gait = new GaitController();
+  const left = new THREE.Vector3(-0.14, 0.08, 0), right = new THREE.Vector3(0.14, 0.08, 0);
+  gait.resetAt(left, right, left.clone().setY(0.50), right.clone().setY(0.50));
+  assert.ok(gait.momentumPivot.tryTrigger(0, 5, 0, -1, 1, 0, true));
+  const dt = 1 / 120;
+  let spot: THREE.Vector3 | undefined;
+  for (let frame = 0; frame < 35; frame++) {
+    const f = gait.momentumPivot.step(dt, 5, 0, -1, 1, true);
+    const pelvis = new THREE.Vector3(0, 0.9, frame * 0.008);
+    gait.update(dt, world, TEST_PARAMS, pelvis, new THREE.Vector3(f.desiredVx, 0, f.desiredVz),
+      pelvis.clone().add(new THREE.Vector3(-0.14, 0, 0)),
+      pelvis.clone().add(new THREE.Vector3(0.14, 0, 0)),
+      pelvis.clone().add(new THREE.Vector3(-0.21, 0.4, 0)),
+      pelvis.clone().add(new THREE.Vector3(0.21, 0.4, 0)),
+      new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0),
+      new THREE.Vector3(0, 0, -1), 1, 0, true, 0, 0, 0, 0, false, 1, frame * dt);
+    if (f.t < 0.24 || f.t > 0.66) continue;
+    const support = gait.momentumPivot.state.plantSide < 0 ? gait.left : gait.right;
+    assert.ok(support.locked);
+    spot ??= support.plantedPos.clone();
+    assert.ok(spot.distanceTo(support.plantedPos) < 1e-6, 'support foot slid with the hips');
+  }
+  assert.ok(spot, 'expected to sample the support interval');
+});

@@ -533,7 +533,16 @@ export class LadderLocomotion {
     const speedDown = lad.kind === 'rope_ladder' ? 1.00 * h : 1.12 * h;
     // A four-beat climb must not advance faster than the contact cycle can support.
     const stepDur = lad.kind === 'rope_ladder' ? 0.15 : 0.115;
-    const contactSpeed = lad.rungSpacing / (2 * stepDur) * 0.76;
+    const legReach = p.thighLen + p.shinLen;
+    const armReach = p.upperArmLen + p.forearmLen;
+    // Leave more extension reserve on swaying ladders.
+    const maxFootSpan = legReach * (lad.isFlexible ? 0.65 : 0.71);
+    const maxHandSpan = armReach * (lad.isFlexible ? 0.82 : 0.90);
+    const footStride = 2 * lad.rungSpacing <= maxFootSpan ? 2 : 1;
+    const handStride = 2 * lad.rungSpacing <= maxHandSpan ? 2 : 1;
+    // One limb moves at a time. Count two hands and two feet, with shorter
+    // spacing/limbs requiring more contacts for the same body displacement.
+    const contactSpeed = lad.rungSpacing / (stepDur * (2 / footStride + 2 / handStride)) * 0.82;
     const climbRate = cmd > 0 ? cmd * Math.min(speedUp, contactSpeed) : cmd < 0 ? cmd * Math.min(speedDown, contactSpeed) : 0;
     this.progressS = THREE.MathUtils.clamp(
       this.progressS + climbRate * dt,
@@ -564,7 +573,6 @@ export class LadderLocomotion {
     }
 
     // 5. 4-Beat Contralateral Limb Stepping (LHand -> RFoot -> RHand -> LFoot)
-    const legReach = p.thighLen + p.shinLen;
     const nomFootDrop = legReach * 0.67;
     const nomFootS = THREE.MathUtils.clamp(this.progressS - nomFootDrop, 0.06, lad.length - 0.25);
     const nomHandS = THREE.MathUtils.clamp(this.progressS + 0.52 * h, 0.35, lad.length - 0.04);
@@ -572,24 +580,49 @@ export class LadderLocomotion {
 
     if (this.activeLimb === -1) {
       const moveSign = climbRate >= 0 ? 1 : -1;
+      const dirSign = climbRate < -0.05 ? -1 : 1;
+      const predictedS = this.progressS + climbRate * stepDur * 0.55;
       let bestScore = -Infinity;
       let chosen: 0 | 1 | 2 | 3 | null = null;
       let chosenRung = 0;
       for (let k = 1; k <= 4; k++) {
         const idx = ((this.lastLimb + k) % 4) as 0 | 1 | 2 | 3;
-        const idealS = LIMB_IS_HAND[idx] ? nomHandS : nomFootS;
+        const isHand = LIMB_IS_HAND[idx];
+        const idealS = isHand ? nomHandS : nomFootS;
         const lagS = (idealS - this.limbCurS[idx]) * moveSign;
-        const dirSign = climbRate > 0.05 ? 1 : climbRate < -0.05 ? -1 : 1;
         const curRung = this.limbRungIdx[idx];
-        const partner = idx === 0 ? 2 : idx === 2 ? 0 : idx === 1 ? 3 : 1;
         let nextRung = curRung + dirSign;
-        const leap = nextRung === this.limbRungIdx[partner] ? curRung + dirSign * 2 : nextRung;
-        // Only leapfrog if the destination can be reached without folding the leg.
-        const predPelvis = this.progressS + climbRate * stepDur * 0.55;
-        if (leap >= 0 && leap < lad.rungPositions.length &&
-            (LIMB_IS_HAND[idx] || dirSign < 0 || predPelvis - lad.rungPositions[leap] >= minLandDrop)) nextRung = leap;
         if (nextRung < 0 || nextRung >= lad.rungPositions.length) continue;
-        if (!LIMB_IS_HAND[idx] && dirSign > 0 && predPelvis - lad.rungPositions[nextRung] < minLandDrop) continue;
+
+        const leap = curRung + dirSign * 2;
+        const canConsiderLeap = leap > 0 && leap < lad.rungPositions.length - 1 &&
+          Math.abs(climbRate) > 0.06 &&
+          Math.abs(lad.rungPositions[leap] - this.limbCurS[idx]) <= (isHand ? maxHandSpan : maxFootSpan) + 1e-6;
+        if (canConsiderLeap) {
+          const landDrop = predictedS - lad.rungPositions[leap];
+          const side = LIMB_SIDE[idx];
+          getLadderWorldPoint(lad, predictedS, side * (isHand ? p.shoulderHalfWidth : p.hipHalfWidth), standOff, _rel);
+          if (isHand) {
+            const lean = lad.tiltRad * 0.72 + 0.10;
+            _rel.addScaledVector(_up, Math.cos(lean) * p.spineLen * 0.96)
+              .addScaledVector(lad.climbFwd, Math.sin(lean) * p.spineLen * 0.96);
+          }
+          this.computeLimbGoal(lad, idx, leap, p, _tmpGoal);
+          const landingReach = (isHand ? armReach : legReach) * (lad.isFlexible ? 0.91 : 0.95);
+          const hasRoom = isHand || landDrop >= minLandDrop;
+          if (hasRoom && _rel.distanceToSquared(_tmpGoal) <= landingReach * landingReach) {
+            nextRung = leap;
+          } else if (!isHand && dirSign > 0 && !hasRoom) {
+            // Reserve the longer step while this foot still has comfortable
+            // extension. Other limbs can move meanwhile; never drag a foot
+            // along behind the body just to wait for a skip.
+            this.computeLimbGoal(lad, idx, curRung, p, _tmpGoal);
+            if (_rel.distanceToSquared(_tmpGoal) < (legReach * 0.81) ** 2) continue;
+          }
+        }
+
+        if (!isHand && dirSign > 0 && nextRung !== leap &&
+            predictedS - lad.rungPositions[nextRung] < minLandDrop) continue;
         const score = lagS + (k === 1 ? 0.05 * h : 0);
         if (score > bestScore) {
           bestScore = score;

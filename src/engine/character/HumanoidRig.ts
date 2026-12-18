@@ -347,17 +347,15 @@ export class HumanoidRig {
     }
 
     if (ragdoll.ragdollMode || gait.frameOutput.locomotionState === 'roll') {
-      // Render torso/head in physical roll/ragdoll frame.
-      if (ragdoll.ragdollMode) {
-        _fallY.subVectors(chest, pelvis).normalize();
-        if (_fallY.lengthSq() > 0.5) {
-          _fallX.copy(a.right).addScaledVector(_fallY, -a.right.dot(_fallY)).normalize();
-          if (_fallX.lengthSq() > 0.5) {
-            _fallZ.crossVectors(_fallX, _fallY).normalize();
-            _fallBasis.makeBasis(_fallX, _fallY, _fallZ);
-            this.pelvisMesh.quaternion.setFromRotationMatrix(_fallBasis);
-            this.spineMesh.quaternion.copy(this.pelvisMesh.quaternion);
-          }
+      // Render torso/head in the physical roll/ragdoll frame.
+      _fallY.subVectors(chest, pelvis).normalize();
+      if (_fallY.lengthSq() > 0.5) {
+        _fallX.copy(a.right).addScaledVector(_fallY, -a.right.dot(_fallY)).normalize();
+        if (_fallX.lengthSq() > 0.5) {
+          _fallZ.crossVectors(_fallX, _fallY).normalize();
+          _fallBasis.makeBasis(_fallX, _fallY, _fallZ);
+          this.pelvisMesh.quaternion.setFromRotationMatrix(_fallBasis);
+          this.spineMesh.quaternion.copy(this.pelvisMesh.quaternion);
         }
       }
       // Head follows the actual neck axis instead of retaining standing horizon gaze.

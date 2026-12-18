@@ -7,6 +7,24 @@ import { GaitController } from './GaitController';
 import { RagdollPhysics } from './RagdollPhysics';
 import type { SimulationParams } from '../types';
 
+function assertMantleLegPose(
+  body: RagdollPhysics, gait: GaitController, world: CollisionWorld, floorY: number,
+): void {
+  const anchors = body.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
+  const scale = body.anthropometry.footSoleOffset / 0.08;
+  for (const [hip, knee, foot] of [
+    [anchors.lHip, body.lKnee.pos, body.lFoot.pos],
+    [anchors.rHip, body.rKnee.pos, body.rFoot.pos],
+  ]) {
+    const upper = knee.clone().sub(hip), lower = foot.clone().sub(knee);
+    const flexion = upper.angleTo(lower);
+    assert.ok(foot.y - hip.y < 0.29 * scale, 'Ledge contacts must not kick the ankle high above its hip');
+    assert.ok(flexion < 2.65, `Mantle knee exceeded its flexion limit: ${flexion.toFixed(3)} rad`);
+    assert.equal(world.capsuleBlocked(knee, foot, 0.025 * scale, floorY), false,
+      `Shin should clear the ledge even when its joints are on opposite sides (phase ${gait.mantle.progress.toFixed(3)})`);
+  }
+}
+
 test('RagdollPhysics + GaitController remain stable for 120 fixed substeps when standing', () => {
   const world = new CollisionWorld();
   world.addOBB(0, -0.5, 0, 40, 1.0, 40, 0, 0, 0, 'floor', 0.9);
@@ -187,6 +205,7 @@ test('Hand-assisted mantle climbs 1.0m platform and wall contact triggers push-o
       gait.right.isSwing || gaitOut.mantleActive
     );
     if(gaitOut.mantleActive){
+      assertMantleLegPose(ragdoll, gait, world, 0);
       torso.subVectors(ragdoll.chest.pos,ragdoll.pelvis.pos);
       for(const knee of [ragdoll.lKnee,ragdoll.rKnee]){
         const t=THREE.MathUtils.clamp(closest.subVectors(knee.pos,ragdoll.pelvis.pos).dot(torso)/Math.max(torso.lengthSq(),1e-8),0,1);
@@ -995,6 +1014,8 @@ test('Vertical wall climb ascends 3.0m wall with 4-limb holds and mantles onto t
       gait.left.isSwing || gaitOut.mantleActive || gaitOut.climbActive,
       gait.right.isSwing || gaitOut.mantleActive || gaitOut.climbActive
     );
+
+    if (gaitOut.mantleActive) assertMantleLegPose(ragdoll, gait, world, 0);
 
     if (settleTicksAfterMantle >= 0) {
       settleTicksAfterMantle++;

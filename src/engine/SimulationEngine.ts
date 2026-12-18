@@ -1,3 +1,4 @@
+import { canAdvanceLandingRoll } from './character/TraversalMechanics';
 import { shouldReleaseLoad } from './character/BalancePrediction';
 import { createAnthropometry } from './character/BiomechanicsConfig';
 import * as THREE from 'three';
@@ -5,6 +6,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ProceduralAudio } from './audio/ProceduralAudio';
 import { GaitController, classifyLandingImpact, evaluateLandingCurve } from './character/GaitController';
 import { HumanoidRig } from './character/HumanoidRig';
+import { GroundDrive, groundDriveYaw } from './character/GroundDrive';
 import { RagdollPhysics } from './character/RagdollPhysics';
 import { ReactiveImpactController } from './character/ReactiveImpact';
 import { RopeLocomotion } from './character/RopeLocomotion';
@@ -102,6 +104,7 @@ export class SimulationEngine {
   private arena: ArenaBuilder;
   private ragdoll = new RagdollPhysics();
   private gait = new GaitController();
+  private readonly groundDrive = new GroundDrive();
   private reactiveImpact = new ReactiveImpactController();
   private ropeLoco = new RopeLocomotion();
   private rig: HumanoidRig;
@@ -129,6 +132,7 @@ export class SimulationEngine {
   private lastTimeMs = performance.now();
   private accumulator = 0;
   private elapsedSimTime = 0;
+  private rollExitTime = 0;
 
   private fpsAccum = 0;
   private fpsFrames = 0;
@@ -637,6 +641,7 @@ export class SimulationEngine {
 
   public resetAtTeleport(id: TeleportId): void {
     const tp = ARENA_TELEPORTS[id] ?? ARENA_TELEPORTS.center;
+    this.rollExitTime = 0;
     this.carriedCrate = null;
     this.nearbyCrate = null;
     this.pullCrate = null;
@@ -657,6 +662,7 @@ export class SimulationEngine {
     }
     stepLadders(this.arena.ladders, 0);
     this.ragdoll.resetAt(tp.x, tp.y, tp.z, tp.yaw);
+    this.groundDrive.reset();
     this.gait.resetAt(
       this.ragdoll.lFoot.pos,
       this.ragdoll.rFoot.pos,
@@ -1458,6 +1464,10 @@ export class SimulationEngine {
       pivotEligible
     );
 
+    const driveScale = this.groundDrive.update(dt, moveMag,
+      Math.hypot(this.ragdoll.pelvis.vel.x, this.ragdoll.pelvis.vel.z),
+      pivotEligible && !terrainProbe.isSlope);
+
     let turnRate = 0;
     if (!this.ragdoll.ragdollMode) {
       const hasTraversalYaw =
@@ -1488,7 +1498,7 @@ export class SimulationEngine {
         this.ragdoll.pivotLimbsAroundPelvis(deltaYaw, null, null);
       } else if (pivotFrame.active) {
         const diff = wrapAngle(pivotFrame.targetYaw - this.ragdoll.facingYaw);
-        const deltaYaw = THREE.MathUtils.clamp(diff, -12 * dt, 12 * dt);
+        const deltaYaw = THREE.MathUtils.clamp(diff, -13 * dt, 13 * dt);
         this.ragdoll.facingYaw = wrapAngle(this.ragdoll.facingYaw + deltaYaw);
         turnRate = deltaYaw / Math.max(1e-4, dt);
         this.ragdoll.pivotLimbsAroundPelvis(deltaYaw, null, null);
@@ -1544,8 +1554,8 @@ export class SimulationEngine {
         this.gait.heavyLift.active ||
         (this.ragdoll.jumpTimer <= 0 &&
           !clearingSlipLedge &&
-          terrainProbe.centerY > -9 &&
-          distToGround < groundThreshold));
+          ((terrainProbe.centerY > -9 && distToGround < groundThreshold) ||
+            this.gait.hasRaisedStepSupport(this.world, this.ragdoll.lFoot.pos, this.ragdoll.rFoot.pos))));
 
     if (!this.ragdoll.grounded && !this.ragdoll.ragdollMode) {
       this.ragdoll.minVelY = Math.min(this.ragdoll.minVelY, this.ragdoll.pelvis.vel.y);
@@ -1629,7 +1639,8 @@ export class SimulationEngine {
         } else {
           _v1.copy(anchors.fwd);
         }
-        const floorRef = terrainProbe.centerY > -9 ? Math.max(0, terrainProbe.centerY) : 0;
+        const floorRef = terrainProbe.centerY > -9 ? terrainProbe.centerY : this.ragdoll.groundY;
+        this.rollExitTime = 0;
         this.gait.startRoll(this.ragdoll.pelvis.pos, _v1, floorRef, impactSpeed, horizImpact);
         this.ragdoll.landingTier = 0;
         this.ragdoll.landingTimer = 0;
@@ -1835,6 +1846,7 @@ export class SimulationEngine {
       climbLat = inX * (rightAlign >= 0 ? 1 : -1);
     }
 
+    if (!this.ragdoll.grounded || this.ragdoll.ragdollMode) this.rollExitTime = 0;
     const wasRolling = this.gait.roll.active;
     const gaitOut = this.gait.update(
       dt,
@@ -1867,7 +1879,9 @@ export class SimulationEngine {
       this.ragdoll.stumbleTimer,
       -inZ,
       climbLat,
-      this.carryLoad
+      this.carryLoad,
+      this.ragdoll.lFoot.pos,
+      this.ragdoll.rFoot.pos
     );
 
     if (
@@ -1995,17 +2009,38 @@ export class SimulationEngine {
           targetSpeed = Math.min(targetSpeed, 1.8 * characterScale * moveMag);
         }
       }
+      if (gaitOut.stepUpSpeedCap !== undefined) targetSpeed = Math.min(targetSpeed, gaitOut.stepUpSpeedCap);
       const pushPulse = 1.0 + 0.055 * Math.cos(this.gait.cycle * Math.PI * 4) * this.gait.strideWeight;
+      const poweredGround = pivotEligible && !terrainProbe.isSlope && moveMag > 0.08;
+      const driveYaw = poweredGround
+        ? groundDriveYaw(this.ragdoll.facingYaw, Math.atan2(_moveDir.x, _moveDir.z)) : 0;
+      const driveX = poweredGround ? Math.sin(driveYaw) : _moveDir.x;
+      const driveZ = poweredGround ? Math.cos(driveYaw) : _moveDir.z;
       let desiredVx = pivotFrame.active
         ? pivotFrame.desiredVx
-        : _moveDir.x * targetSpeed * pushPulse * landingSpeedScale;
+        : driveX * targetSpeed * pushPulse * landingSpeedScale * driveScale;
       let desiredVz = pivotFrame.active
         ? pivotFrame.desiredVz
-        : _moveDir.z * targetSpeed * pushPulse * landingSpeedScale;
+        : driveZ * targetSpeed * pushPulse * landingSpeedScale * driveScale;
 
       if (gaitOut.traversalOverrideActive) {
         desiredVx = 0;
         desiredVz = 0;
+      } else if (this.rollExitTime > 0) {
+        const roll = this.gait.roll;
+        const deliberatelyTurning = moveMag > 0.08 && _moveDir.dot(roll.dir) < 0.8;
+        if (!this.ragdoll.grounded || this.ragdoll.hitStun > 0.05 || deliberatelyTurning || pivotFrame.active ||
+            !canAdvanceLandingRoll(this.world, this.ragdoll.pelvis.pos, roll.dir,
+              terrainProbe.centerY, 0.16 * characterScale, characterScale, true)) {
+          this.rollExitTime = 0;
+        } else {
+          this.rollExitTime = Math.max(0, this.rollExitTime - dt);
+          const carrySpeed = roll.exitSpeed * THREE.MathUtils.smoothstep(this.rollExitTime, 0, 0.27);
+          const alreadyForward = desiredVx * roll.dir.x + desiredVz * roll.dir.z;
+          const extraForward = Math.max(0, carrySpeed - alreadyForward);
+          desiredVx += roll.dir.x * extraForward;
+          desiredVz += roll.dir.z * extraForward;
+        }
       }
 
       if (this.gait.wallSlideActive && !this.ragdoll.ragdollMode) {
@@ -2024,7 +2059,8 @@ export class SimulationEngine {
         desiredVz += passage.normal.z*centerSpeed;
       }
       // Biomechanical hand wall push-off: cancel into-wall crush at arm's reach and push back cleanly if compressed
-      if (!gaitOut.mantleActive && !gaitOut.climbActive && !gaitOut.traversalOverrideActive && gaitOut.wallPushStrength > 0.02 && !this.pullCrate && gaitOut.locomotionState !== 'push') {
+      const settlingBlockedRoll = this.gait.roll.cooldown > 0 && this.gait.roll.exitSpeed === 0 && moveMag <= 0.08;
+      if (!settlingBlockedRoll && !gaitOut.mantleActive && !gaitOut.climbActive && !gaitOut.traversalOverrideActive && gaitOut.wallPushStrength > 0.02 && !this.pullCrate && gaitOut.locomotionState !== 'push') {
         const pushNx = gaitOut.wallPushDir.x;
         const pushNz = gaitOut.wallPushDir.z;
         const intoWall = desiredVx * pushNx + desiredVz * pushNz;
@@ -2170,19 +2206,8 @@ export class SimulationEngine {
         this.ragdoll.isJumpAirborne = false;
         this.ragdoll.stumbleTimer = 0;
         this.gait.resetAt(this.ragdoll.lFoot.pos, this.ragdoll.rFoot.pos, this.ragdoll.lKnee.pos, this.ragdoll.rKnee.pos);
-      } else if (wasRolling && !this.gait.roll.active && !this.ragdoll.ragdollMode) {
-        this.ragdoll.grounded = true;
-        this.ragdoll.minVelY = 0;
-        this.ragdoll.airTime = 0;
-        this.ragdoll.airFlailIntensity = 0;
-        const exitVel = this.gait.roll.targetPelvisVel;
-        for (const n of this.ragdoll.allNodes) {
-          n.vel.x = exitVel.x;
-          n.vel.z = exitVel.z;
-          n.vel.y = 0;
-        }
-        this.gait.left.plantedPos.copy(this.gait.roll.lFootSpot);
-        this.gait.right.plantedPos.copy(this.gait.roll.rFootSpot);
+      } else if (wasRolling && !this.gait.roll.active && gaitOut.locomotionState === 'roll' && !this.ragdoll.ragdollMode) {
+        this.finishLandingRoll();
       }
       this.stepDynamicProps(dt, nowMs);
       return;
@@ -2210,21 +2235,24 @@ export class SimulationEngine {
       this.ragdoll.isJumpAirborne = false;
       this.ragdoll.stumbleTimer = 0;
       this.gait.resetAt(this.ragdoll.lFoot.pos, this.ragdoll.rFoot.pos, this.ragdoll.lKnee.pos, this.ragdoll.rKnee.pos);
-    } else if (wasRolling && !this.gait.roll.active && !this.ragdoll.ragdollMode) {
-      this.ragdoll.grounded = true;
-      this.ragdoll.minVelY = 0;
-      this.ragdoll.airTime = 0;
-      this.ragdoll.airFlailIntensity = 0;
-      const exitVel = this.gait.roll.targetPelvisVel;
-      for (const n of this.ragdoll.allNodes) {
-        n.vel.x = exitVel.x;
-        n.vel.z = exitVel.z;
-        n.vel.y = 0;
-      }
-      this.gait.left.plantedPos.copy(this.gait.roll.lFootSpot);
-      this.gait.right.plantedPos.copy(this.gait.roll.rFootSpot);
+    } else if (wasRolling && !this.gait.roll.active && gaitOut.locomotionState === 'roll' && !this.ragdoll.ragdollMode) {
+      this.finishLandingRoll();
     }
     this.stepDynamicProps(dt, nowMs);
+  }
+
+  private finishLandingRoll(): void {
+    const roll = this.gait.roll;
+    this.ragdoll.grounded = true;
+    this.ragdoll.minVelY = 0;
+    this.ragdoll.airTime = 0;
+    this.ragdoll.airFlailIntensity = 0;
+    this.rollExitTime = roll.exitSpeed > 0 ? 0.27 : 0;
+    for (const node of this.ragdoll.allNodes) {
+      node.vel.set(roll.dir.x * roll.exitSpeed, 0, roll.dir.z * roll.exitSpeed);
+    }
+    this.gait.left.plantedPos.copy(roll.lFootSpot);
+    this.gait.right.plantedPos.copy(roll.rFootSpot);
   }
 
   private stepDynamicProps(dt: number, nowMs: number): void {
