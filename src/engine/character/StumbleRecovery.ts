@@ -234,10 +234,44 @@ export class StumbleRecoveryController {
       targetZ = pelvisPos.z + (dz / dist) * maxStepDist;
     }
 
-    _rayOrigin.set(targetX, pelvisPos.y + 0.55 * charScale, targetZ);
-    const hit = world.raycast(_rayOrigin, _rayDown, 2.2 * charScale, _rayHit);
-    const floorY = hit ? hit.point.y : pelvisPos.y - 0.85 * charScale;
-    const supported = !!(hit && hit.normal.y > 0.55 && pelvisPos.y - floorY < 1.32 * charScale);
+    // Prefer a foothold with room for the next opposite foot. Probe only
+    // when planning a step, then re-evaluate with fresh momentum on landing.
+    const reachX = targetX - pelvisPos.x;
+    const reachZ = targetZ - pelvisPos.z;
+    const across = reachX * pelvisRight.x + reachZ * pelvisRight.z;
+    const width = Math.min(0.18 * charScale, Math.abs(across));
+    const advance = 0.19 * charScale;
+    let floorY = pelvisPos.y - 0.85 * charScale;
+    let supported = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const fraction = 1 - attempt * 0.24;
+      const x = pelvisPos.x + reachX * fraction;
+      const z = pelvisPos.z + reachZ * fraction;
+      _rayOrigin.set(x, pelvisPos.y + 0.55 * charScale, z);
+      const first = world.raycast(_rayOrigin, _rayDown, 2.2 * charScale, _rayHit);
+      if (!first || first.normal.y <= 0.55) continue;
+      const y = first.point.y;
+      if (pelvisPos.y - y < 0.32 * charScale || pelvisPos.y - y >= 1.32 * charScale) continue;
+
+      // Keep the longest feasible single step if every follow-up is blocked.
+      if (!supported) {
+        targetX = x;
+        targetZ = z;
+        floorY = y;
+        supported = true;
+      }
+      const separation = across * fraction + side * width;
+      _rayOrigin.set(x - pelvisRight.x * separation + this.stumbleDir.x * advance,
+        pelvisPos.y + 0.55 * charScale,
+        z - pelvisRight.z * separation + this.stumbleDir.z * advance);
+      const next = world.raycast(_rayOrigin, _rayDown, 2.2 * charScale, _rayHit);
+      if (next && next.normal.y > 0.55 && Math.abs(next.point.y - y) <= 0.28 * charScale) {
+        targetX = x;
+        targetZ = z;
+        floorY = y;
+        break;
+      }
+    }
 
     if (!supported) {
       this.consecutiveUnsupportedSteps += 1;

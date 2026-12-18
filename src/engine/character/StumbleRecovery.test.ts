@@ -177,3 +177,27 @@ test('lateral catch steps keep both feet on their own side across repeated pushe
     assert.equal(swings, 3);
   }
 });
+
+test('catch step shortens before an edge when the second foot would miss', () => {
+  function firstPlant(edge: number) {
+    const world = new CollisionWorld();
+    world.addOBB(0, -0.5, edge - 2, 4, 1, 4, 0, 0, 0, 'floor', 0.9);
+    const pelvis = new THREE.Vector3(0, 0.92, 0);
+    const vel = new THREE.Vector3(0, 0, 2.6);
+    const left = new THREE.Vector3(-0.14, 0.08, 0);
+    const right = new THREE.Vector3(0.14, 0.08, 0);
+    const axis = new THREE.Vector3(1, 0, 0);
+    const fwd = new THREE.Vector3(0, 0, 1);
+    const controller = new StumbleRecoveryController();
+    controller.trigger(0, 1, 0.8, pelvis, left, right, world, 18, vel, axis, 1);
+    for (let i = 0; i < 40; i++) {
+      const f = controller.step(1/120, world, pelvis, vel, left, right, fwd, axis, 18, true, 1);
+      if (f.right.swingT > 0.94) return f.right.pos.z;
+    }
+    assert.fail('missing first plant');
+  }
+  const flat = firstPlant(2);
+  const short = firstPlant(0.63);
+  assert.ok(flat < 0.63 && flat + 0.19 > 0.63);
+  assert.ok(short > 0.25 && short + 0.19 < 0.63);
+});
