@@ -602,6 +602,10 @@ export class GaitController {
     landingPoint: new THREE.Vector3(),
     dir: new THREE.Vector3(0, 0, 1),
   };
+  private landingFeetCaptured = false;
+  private readonly landingLeftAnchor = new THREE.Vector3();
+  private readonly landingRightAnchor = new THREE.Vector3();
+  private readonly landingFootCandidate = new THREE.Vector3();
   private readonly raisedStep = {
     phase: 0,
     elapsed: 0,
@@ -800,7 +804,8 @@ export class GaitController {
       foot.locked = false;
       foot.yaw = pose.targetYaw;
       foot.yawInitialized = true;
-      foot.pitch = dampValue(foot.pitch, pose.footPitch, 14, dt);
+      const ankleFlex = foot.side < 0 ? pose.lFootPitchOffset : pose.rFootPitchOffset;
+      foot.pitch = dampValue(foot.pitch, pose.footPitch + ankleFlex, 14, dt);
       const targetRoll = (foot.side < 0 ? pose.lFootRoll : pose.rFootRoll) || pose.footRoll;
       foot.roll = dampValue(foot.roll, targetRoll, 14, dt);
       foot.pivotPitch = 0;
@@ -903,6 +908,7 @@ export class GaitController {
     this.stepOverHold.active = false;
     this.stepOverHold.timer = 0;
     this.raisedStep.phase = 0;
+    this.landingFeetCaptured = false;
     this.pushPull.mode = 'none';
     this.adaptiveProbe.found = false;
     this.momentumPivot.reset();
@@ -2313,6 +2319,14 @@ export class GaitController {
         controlledBrake
       );
 
+    }
+
+    if (grounded && landingTier === 3 && landingProgress <= 0.72 && raisedStep.phase === 0 &&
+        !this.crawl.isCrawling && !narrow) {
+      this.applyLandingLegBrace(dt, world, terrain, landingProgress, lHip, rHip, fwd, right,
+        actualLeftFoot, actualRightFoot, _prevCrawlLFoot, _prevCrawlRFoot, _prevCrawlLKnee, _prevCrawlRKnee);
+    } else {
+      this.landingFeetCaptured = false;
     }
 
     // Check single/double-leg edge overhang support (narrow beams, high ledges)
@@ -5106,6 +5120,54 @@ export class GaitController {
     foot.prevKneePos.copy(foot.kneeTarget);
   }
 
+  private applyLandingLegBrace(
+    dt: number, world: CollisionWorld, terrain: TerrainProbeResult, progress: number,
+    lHip: THREE.Vector3, rHip: THREE.Vector3, fwd: THREE.Vector3, right: THREE.Vector3,
+    actualLeft: THREE.Vector3 | undefined, actualRight: THREE.Vector3 | undefined,
+    prevLeft: THREE.Vector3, prevRight: THREE.Vector3, prevLKnee: THREE.Vector3, prevRKnee: THREE.Vector3,
+  ): void {
+    const p = this.anthropometry;
+    const h = p.footSoleOffset / 0.08;
+    const blend = 1 - THREE.MathUtils.smoothstep(progress, 0.43, 0.72);
+    const apply = (
+      foot: FootGaitState, hip: THREE.Vector3, anchor: THREE.Vector3, actual: THREE.Vector3 | undefined,
+      prev: THREE.Vector3, prevKnee: THREE.Vector3,
+    ) => {
+      if (!this.landingFeetCaptured) anchor.copy(actual ?? prev);
+      const rel = this.landingFootCandidate.copy(anchor).sub(hip);
+      const longitudinal = THREE.MathUtils.clamp(rel.dot(fwd), -0.14 * h, 0.20 * h);
+      const lateral = THREE.MathUtils.clamp(rel.dot(right) * foot.side, 0.008 * h, 0.16 * h) * foot.side;
+      const candidate = rel.copy(hip).addScaledVector(fwd, longitudinal).addScaledVector(right, lateral);
+      _rayOrigin.set(candidate.x, hip.y + 0.35 * h, candidate.z);
+      if (!world.raycast(_rayOrigin, _rayDown, 1.55 * h, _footHit) ||
+          _footHit.normal.y < 0.76 || Math.abs(_footHit.point.y - terrain.centerY) > 0.19 * h) return;
+      candidate.y = _footHit.point.y + p.footSoleOffset;
+      anchor.copy(candidate);
+      foot.targetPos.lerp(candidate, blend);
+      _poleHint.copy(fwd).addScaledVector(right, foot.side * 0.09).normalize();
+      solveTwoBoneIK(hip, foot.targetPos, _poleHint, p.thighLen, p.shinLen,
+        foot.kneeTarget, foot.targetPos, 0.97, KNEE_LIMITS, prevKnee);
+      if (blend > 0.50) {
+        foot.plantedPos.copy(candidate);
+        foot.plantedNormal.copy(_footHit.normal);
+        foot.supportGroundY = _footHit.point.y;
+        foot.isSupported = true;
+        foot.isSwing = foot.wasSwing = false;
+        foot.locked = true;
+        foot.pivotPitch = 0;
+        foot.pitch = dampValue(foot.pitch, 0, 22, dt);
+      }
+      const hz = 1 / Math.max(1e-4, dt);
+      foot.footVel.subVectors(foot.targetPos, prev).multiplyScalar(hz).clampLength(0, 16);
+      foot.kneeVel.subVectors(foot.kneeTarget, prevKnee).multiplyScalar(hz).clampLength(0, 16);
+      foot.prevTargetPos.copy(foot.targetPos);
+      foot.prevKneePos.copy(foot.kneeTarget);
+    };
+    apply(this.left, lHip, this.landingLeftAnchor, actualLeft, prevLeft, prevLKnee);
+    apply(this.right, rHip, this.landingRightAnchor, actualRight, prevRight, prevRKnee);
+    this.landingFeetCaptured = true;
+  }
+
   private syncTraversalArmVels(dt: number, fallbackVel: THREE.Vector3): void {
     const invDt = 1 / Math.max(1e-4, dt);
     const stepVel = (target: THREE.Vector3, prev: THREE.Vector3, out: THREE.Vector3 | undefined) => {
@@ -5214,6 +5276,13 @@ export class GaitController {
     terrain: TerrainProbeResult
   ): GaitFrameOutput {
     const p = this.anthropometry;
+    // Do not carry pre-impact sprint/pivot counter-twist into the tuck.
+    this.pelvisTwist = dampValue(this.pelvisTwist, 0, 24, dt);
+    this.shoulderTwist = dampValue(this.shoulderTwist, 0, 24, dt);
+    this.pelvicList = dampValue(this.pelvicList, 0, 24, dt);
+    this.output.pelvisTwist = this.pelvisTwist;
+    this.output.shoulderTwist = this.shoulderTwist;
+    this.output.pelvicList = this.pelvicList;
     const res = stepRollPose(
       this.roll,
       dt,

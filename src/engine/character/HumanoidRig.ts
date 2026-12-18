@@ -297,12 +297,18 @@ export class HumanoidRig {
     _lookTarget.copy(head).add(a.fwd);
     this.headGroup.lookAt(_lookTarget);
     const dt = THREE.MathUtils.clamp(frameDt, 0, 0.05);
+    const ladderState = gait.frameOutput.locomotionState;
+    const lookingUpLadder = gait.ladder.phase === 'climbing' && ladderState === 'ladder_climb';
+    const lookingDownLadder = ladderState === 'ladder_descend' || ladderState === 'ladder_slide';
+    const gazeLadder = lookingUpLadder || lookingDownLadder ? gait.ladder.ladder : null;
     if (!ragdoll.ragdollMode) {
       const speed = Math.hypot(ragdoll.pelvis.vel.x, ragdoll.pelvis.vel.z);
       const desiredYaw = speed > 0.25 ? Math.atan2(ragdoll.pelvis.vel.x, ragdoll.pelvis.vel.z) : ragdoll.facingYaw;
       const relative = Math.atan2(Math.sin(desiredYaw - ragdoll.facingYaw), Math.cos(desiredYaw - ragdoll.facingYaw));
-      const targetYaw = ragdoll.facingYaw + THREE.MathUtils.clamp(relative, -0.65, 0.65);
-      const targetPitch = gait.ladder.active
+      // Ignore horizontal tracking corrections/sway while looking up the ladder.
+      const targetYaw = gazeLadder ? Math.atan2(gazeLadder.climbFwd.x, gazeLadder.climbFwd.z)
+        : ragdoll.facingYaw + THREE.MathUtils.clamp(relative, -0.65, 0.65);
+      const targetPitch = gazeLadder ? (lookingDownLadder ? -0.40 : 0.40) : gait.ladder.active
         ? (gait.frameOutput.locomotionState === 'ladder_descend' ||
            gait.frameOutput.locomotionState === 'ladder_mount_top' ||
            gait.frameOutput.locomotionState === 'ladder_slide'
@@ -322,7 +328,8 @@ export class HumanoidRig {
     } else { this.gazeInitialized = false; }
     if (!ragdoll.ragdollMode && dt > 0) {
       const lateral = ragdoll.pelvis.vel.dot(a.right);
-      const target = THREE.MathUtils.clamp(-lateral * 0.035 - gait.pelvicList * 0.5, -0.12, 0.12);
+      const target = gazeLadder ? 0
+        : THREE.MathUtils.clamp(-lateral * 0.035 - gait.pelvicList * 0.5, -0.12, 0.12);
       // Exact critically damped spring update, stable across render frame rates.
       const omega = 12, decay = Math.exp(-omega * dt);
       const error = this.secondaryRoll - target;

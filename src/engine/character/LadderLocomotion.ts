@@ -38,6 +38,8 @@ export interface LadderFramePose {
   rFootTarget: THREE.Vector3;
   rKneeTarget: THREE.Vector3;
   footPitch: number;
+  lFootPitchOffset: number;
+  rFootPitchOffset: number;
   footRoll: number;
   lFootRoll: number;
   rFootRoll: number;
@@ -119,6 +121,8 @@ export class LadderLocomotion {
   private readonly transStartRFoot = new THREE.Vector3();
   private readonly transStartLHand = new THREE.Vector3();
   private readonly transStartRHand = new THREE.Vector3();
+  private ascentLoadShift = 0;
+  private ascentDrive = 1;
   private readonly prevPelvisPos = new THREE.Vector3();
 
   public readonly pose: LadderFramePose = {
@@ -146,6 +150,8 @@ export class LadderLocomotion {
     rFootTarget: new THREE.Vector3(),
     rKneeTarget: new THREE.Vector3(),
     footPitch: 0.28,
+    lFootPitchOffset: 0,
+    rFootPitchOffset: 0,
     footRoll: 0,
     lFootRoll: 0,
     rFootRoll: 0,
@@ -167,6 +173,8 @@ export class LadderLocomotion {
     this.activeLimb = -1;
     this.lastLimb = 3;
     this.swingT = 0;
+    this.ascentLoadShift = 0;
+    this.ascentDrive = 1;
     this.transProgress = 0;
     this.slideSpeed = 0;
     this.slideSoundTimer = 0;
@@ -178,6 +186,7 @@ export class LadderLocomotion {
     this.pose.rungEventKind = null;
     this.pose.rungEventStrength = 0;
     this.pose.slideEvent = false;
+    this.pose.lFootPitchOffset = this.pose.rFootPitchOffset = 0;
   }
 
   public tickCooldowns(dt: number): void {
@@ -459,6 +468,7 @@ export class LadderLocomotion {
     this.pose.rungEventKind = null;
     this.pose.rungEventStrength = 0;
     this.pose.slideEvent = false;
+    this.pose.lFootPitchOffset = this.pose.rFootPitchOffset = 0;
 
     if (!this.ladder || this.phase === 'none') {
       this.pose.active = false;
@@ -546,8 +556,14 @@ export class LadderLocomotion {
     // spacing/limbs requiring more contacts for the same body displacement.
     const contactSpeed = lad.rungSpacing / (stepDur * (2 / footStride + 2 / handStride)) * 0.82;
     const climbRate = cmd > 0 ? cmd * Math.min(speedUp * (fastAscent ? 1.36 : 1), contactSpeed) : cmd < 0 ? cmd * Math.min(speedDown, contactSpeed) : 0;
+    const ascending = cmd > 0.08;
+    const footSwing = this.activeLimb === 1 || this.activeLimb === 3;
+    // Keep forward progress, but let the visible lift follow the planted foot's
+    // push instead of pulling the torso at an exact constant rate like an elevator.
+    const beat = footSwing ? 0.82 + 0.22 * this.swingT : 1.13;
+    this.ascentDrive = ascending ? dampValue(this.ascentDrive, beat, 18, dt) : 1;
     this.progressS = THREE.MathUtils.clamp(
-      this.progressS + climbRate * dt,
+      this.progressS + climbRate * this.ascentDrive * dt,
       bottomDismountS - 0.04 * h,
       lad.length - 0.26 * h
     );
@@ -625,7 +641,7 @@ export class LadderLocomotion {
 
         if (!isHand && dirSign > 0 && nextRung !== leap &&
             predictedS - lad.rungPositions[nextRung] < minLandDrop) continue;
-        const score = lagS + (k === 1 ? 0.05 * h : 0);
+        const score = lagS + (k === 1 ? (ascending ? 0.10 : 0.05) * h : 0);
         if (score > bestScore) {
           bestScore = score;
           chosen = idx;
@@ -646,8 +662,18 @@ export class LadderLocomotion {
       const idx = this.activeLimb;
       const speedScale = THREE.MathUtils.clamp(Math.abs(climbRate) / (1.05 * h), 1.0, 1.45);
       this.swingT = Math.min(1, this.swingT + (dt / stepDur) * speedScale);
-      const u = THREE.MathUtils.smoothstep(this.swingT, 0, 1);
-      const arcOut = (LIMB_IS_HAND[idx] ? 0.095 : 0.085) * h * Math.sin(u * Math.PI);
+      const handSwing = LIMB_IS_HAND[idx];
+      const u = THREE.MathUtils.smoothstep(this.swingT, ascending ? (handSwing ? 0.12 : 0.18) : 0, 1);
+      // Clear the rung before lifting, and return toward it before taking load.
+      const clearance = ascending
+        ? THREE.MathUtils.smoothstep(this.swingT, 0, 0.24) * (1 - THREE.MathUtils.smoothstep(this.swingT, 0.39, 1))
+        : Math.sin(u * Math.PI);
+      const arcOut = (handSwing ? 0.095 : 0.085) * h * clearance;
+      if (ascending && !handSwing) {
+        const ankleFlex = 0.19 * clearance;
+        if (idx === 3) this.pose.lFootPitchOffset = -ankleFlex;
+        else this.pose.rFootPitchOffset = -ankleFlex;
+      }
 
       this.limbCurPos[idx]
         .copy(this.limbFromPos[idx])
@@ -668,11 +694,16 @@ export class LadderLocomotion {
     }
 
     // 6. Pelvis position, velocity, and body frame
-    const latSway =
-      this.activeLimb !== -1
-        ? -LIMB_SIDE[this.activeLimb] * 0.028 * h * Math.sin(this.swingT * Math.PI)
-        : 0;
-    getLadderWorldPoint(lad, this.progressS, latSway, standOff, this.pose.targetPelvisPos);
+    const legacySway = this.activeLimb !== -1
+      ? -LIMB_SIDE[this.activeLimb] * 0.028 * h * Math.sin(this.swingT * Math.PI)
+      : 0;
+    const supportSide = this.activeLimb === 1 ? -1 : this.activeLimb === 3 ? 1
+      : THREE.MathUtils.clamp((this.limbCurS[1] - this.limbCurS[3]) / lad.rungSpacing, -1, 1);
+    this.ascentLoadShift = ascending
+      ? dampValue(this.ascentLoadShift, supportSide * 0.053 * h, 13, dt) : 0;
+    const latSway = ascending ? this.ascentLoadShift : legacySway;
+    const bodyIn = ascending ? 0.014 * h * Math.max(0, this.ascentDrive - 0.80) / 0.33 : 0;
+    getLadderWorldPoint(lad, this.progressS, latSway, standOff - bodyIn, this.pose.targetPelvisPos);
 
     const invDt = 1 / Math.max(1e-4, dt);
     this.pose.targetPelvisVel
@@ -688,9 +719,13 @@ export class LadderLocomotion {
 
     // 7. Biomechanical spine & head posture adapted to ladder inclination
     const handDiff = THREE.MathUtils.clamp((this.limbCurPos[0].y - this.limbCurPos[2].y) / (0.30 * h), -1, 1);
-    const targetShoulderTwist = handDiff * 0.13 + (this.activeLimb === 0 ? 0.14 : this.activeLimb === 2 ? -0.14 : 0);
-    const targetPelvisTwist = handDiff * 0.06 + (this.activeLimb === 1 ? -0.09 : this.activeLimb === 3 ? 0.09 : 0);
-    const targetList = this.activeLimb === 1 ? -0.032 : this.activeLimb === 3 ? 0.032 : 0;
+    const handReach = this.activeLimb === 0 ? 1 : this.activeLimb === 2 ? -1 : 0;
+    const targetShoulderTwist = handDiff * (ascending ? 0.07 : 0.13) + handReach *
+      (ascending ? 0.10 * Math.sin(this.swingT * Math.PI) : 0.14);
+    const targetPelvisTwist = ascending ? -targetShoulderTwist * 0.38
+      : handDiff * 0.06 + (this.activeLimb === 1 ? -0.09 : this.activeLimb === 3 ? 0.09 : 0);
+    const targetList = ascending ? latSway * 0.36
+      : this.activeLimb === 1 ? -0.032 : this.activeLimb === 3 ? 0.032 : 0;
 
     this.pose.shoulderTwist = dampValue(this.pose.shoulderTwist, targetShoulderTwist, 11, dt);
     this.pose.pelvisTwist = dampValue(this.pose.pelvisTwist, targetPelvisTwist, 11, dt);

@@ -778,6 +778,10 @@ export function canAdvanceLandingRoll(
     support.point.y >= floorY - 0.20 * scale && support.point.y <= floorY + 0.15 * scale;
 }
 
+const _rollBodyUp = new THREE.Vector3();
+const _rollBodyForward = new THREE.Vector3();
+const _rollTuck = new THREE.Vector3();
+
 export function stepRollPose(
   r: RollState,
   dt: number,
@@ -843,18 +847,14 @@ export function stepRollPose(
     targetPelvisY = THREE.MathUtils.lerp(tuckY, standY, riseU);
   }
 
-  // Full diagonal shoulder roll: keep the angle continuous through recovery.
-  let pitch: number;
-  if (t < 0.20) {
-    pitch = THREE.MathUtils.lerp(0.10, 1.35, THREE.MathUtils.smoothstep(t, 0, 0.20));
-  } else if (t < 0.72) {
-    pitch = THREE.MathUtils.lerp(1.35, Math.PI * 2 + 0.26, THREE.MathUtils.smoothstep(t, 0.20, 0.72));
-  } else {
-    pitch = Math.PI * 2 + THREE.MathUtils.lerp(0.26, 0.10, THREE.MathUtils.smoothstep(t, 0.72, 1.0));
-  }
+  // One continuous rotation in the roll plane, with only a small diagonal
+  // shoulder bias. The legs, arms and spine use that same moving frame.
+  const pitch = 0.10 + Math.PI * 2 * THREE.MathUtils.smoothstep(t, 0.02, 0.86);
+  _rollBodyUp.copy(_up).multiplyScalar(Math.cos(pitch)).addScaledVector(_fwd, Math.sin(pitch));
+  _rollBodyForward.copy(_fwd).multiplyScalar(Math.cos(pitch)).addScaledVector(_up, -Math.sin(pitch));
 
   const tuckEnvelope = Math.sin(THREE.MathUtils.clamp((t - 0.10) / 0.66, 0, 1) * Math.PI);
-  const latShoulderTilt = r.shoulderSide * 0.11 * scale * tuckEnvelope;
+  const latShoulderTilt = r.shoulderSide * 0.055 * scale * tuckEnvelope;
   outChestOffset
     .set(0, Math.cos(pitch) * p.spineLen, 0)
     .addScaledVector(_fwd, Math.sin(pitch) * p.spineLen)
@@ -862,11 +862,11 @@ export function stepRollPose(
     .setLength(p.spineLen);
 
   // Head tucks diagonally away from leading shoulder while staying clear of the ground plane
-  const headPitch = pitch + 0.90 * tuckEnvelope;
+  const headPitch = pitch + 0.50 * tuckEnvelope;
   outHeadOffset
     .set(0, Math.cos(headPitch) * p.neckLen, 0)
     .addScaledVector(_fwd, Math.sin(headPitch) * p.neckLen)
-    .addScaledVector(_right, -r.shoulderSide * 0.08 * scale * tuckEnvelope)
+    .addScaledVector(_right, -r.shoulderSide * 0.03 * scale * tuckEnvelope)
     .setLength(p.neckLen);
   // Raise the rolling body when inverted instead of telescoping the neck
   // or letting the collision solver repeatedly push its head out of the floor.
@@ -884,9 +884,12 @@ export function stepRollPose(
     const reachGroundZ = r.targetPelvisPos.z + _fwd.z * (0.44 + (side === r.shoulderSide ? 0.08 : -0.06)) * scale + _right.z * side * (p.shoulderHalfWidth + 0.08 * scale);
     const reachGroundY = r.floorY + 0.08 * scale;
 
-    const tuckHandX = r.targetPelvisPos.x + _fwd.x * 0.14 * scale + _right.x * side * (p.shoulderHalfWidth * 0.72);
-    const tuckHandZ = r.targetPelvisPos.z + _fwd.z * 0.14 * scale + _right.z * side * (p.shoulderHalfWidth * 0.72);
-    const tuckHandY = r.targetPelvisPos.y + 0.05 * scale;
+    _rollTuck.copy(r.targetPelvisPos)
+      .addScaledVector(_rollBodyUp, 0.19 * scale)
+      .addScaledVector(_rollBodyForward, 0.19 * scale)
+      .addScaledVector(_right, side * p.shoulderHalfWidth * 0.82);
+    const tuckHandX = _rollTuck.x, tuckHandZ = _rollTuck.z;
+    const tuckHandY = Math.max(r.floorY + 0.07 * scale, _rollTuck.y);
 
     const standHandX = shoulder.x + _fwd.x * 0.18 * scale + _right.x * side * 0.10 * scale;
     const standHandZ = shoulder.z + _fwd.z * 0.18 * scale + _right.z * side * 0.10 * scale;
@@ -909,9 +912,9 @@ export function stepRollPose(
       );
     }
     _pole
-      .copy(_fwd).multiplyScalar(-0.45)
+      .copy(_rollBodyForward).multiplyScalar(-0.45)
       .addScaledVector(_right, side * 0.65)
-      .addScaledVector(_up, -0.35)
+      .addScaledVector(_rollBodyUp, -0.35)
       .normalize();
     solveTwoBoneIK(shoulder, _handGoal, _pole, p.upperArmLen, p.forearmLen, outElbow, outHand, 0.985, ELBOW_LIMITS);
   };
@@ -922,9 +925,12 @@ export function stepRollPose(
   const legTuck = Math.sin(THREE.MathUtils.clamp((t - 0.12) / 0.58, 0, 1) * Math.PI);
   const standBlend = THREE.MathUtils.smoothstep(t, 0.60, 0.94);
   const solveRollLeg = (hip: THREE.Vector3, side: -1 | 1, outFoot: THREE.Vector3, outKnee: THREE.Vector3) => {
-    const tuckFootX = r.targetPelvisPos.x + _fwd.x * (0.04 + side * 0.05) * scale + _right.x * side * (p.hipHalfWidth + 0.03 * scale);
-    const tuckFootZ = r.targetPelvisPos.z + _fwd.z * (0.04 + side * 0.05) * scale + _right.z * side * (p.hipHalfWidth + 0.03 * scale);
-    const tuckFootY = Math.max(r.floorY + p.footSoleOffset + 0.03 * scale, r.targetPelvisPos.y - 0.22 * scale + (side < 0 ? 0.05 : -0.02) * scale);
+    _rollTuck.copy(r.targetPelvisPos)
+      .addScaledVector(_rollBodyUp, THREE.MathUtils.lerp(-0.50, -0.24, legTuck) * scale)
+      .addScaledVector(_rollBodyForward, (0.10 + 0.13 * legTuck + side * 0.035) * scale)
+      .addScaledVector(_right, side * (p.hipHalfWidth + 0.025 * scale));
+    const tuckFootX = _rollTuck.x, tuckFootZ = _rollTuck.z;
+    const tuckFootY = Math.max(r.floorY + p.footSoleOffset, _rollTuck.y);
 
     const plantFwd = side < 0 ? 0.16 * scale : -0.10 * scale;
     const plantFootX = r.targetPelvisPos.x + _fwd.x * plantFwd + _right.x * side * p.hipHalfWidth;
@@ -940,9 +946,9 @@ export function stepRollPose(
       _handGoal.y = Math.max(r.floorY + p.footSoleOffset + 0.04 * scale, _handGoal.y);
     }
     _pole
-      .copy(_fwd).multiplyScalar(0.85)
+      .copy(_rollBodyForward).lerp(_fwd, standBlend).multiplyScalar(0.85)
       .addScaledVector(_right, side * 0.22)
-      .addScaledVector(_up, 0.35 * legTuck)
+      .addScaledVector(_rollBodyUp, 0.35 * legTuck)
       .normalize();
     solveTwoBoneIK(hip, _handGoal, _pole, p.thighLen, p.shinLen, outKnee, outFoot, 0.992, KNEE_LIMITS);
   };

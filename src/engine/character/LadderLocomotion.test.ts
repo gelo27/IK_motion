@@ -649,3 +649,30 @@ test('Normal ascent follows each rung, Shift speeds up within reach, and descent
       JSON.stringify({dir,short,tall,wide,shortLegs}));
   }
 });
+
+test('Ascent shifts onto the opposite support and flexes only the swinging ankle', () => {
+  const [lad] = makeArenaLadders();
+  const p = DEFAULT_ANTHROPOMETRY;
+  const loco = new LadderLocomotion();
+  const pelvis = lad.bottomCenter.clone().addScaledVector(lad.outHoriz, 0.45);
+  pelvis.y = lad.bottomFloorY + p.standingPelvisHeight;
+  const foot = pelvis.clone().setY(lad.bottomFloorY + p.footSoleOffset);
+  assert.ok(loco.tryEngage([lad], pelvis, lad.climbFwd.clone(), lad.bottomFloorY,
+    true, false, 1, false, false, lad.climbFwd, 1, Math.PI, p, foot, foot));
+  let leftLoaded = false, rightLoaded = false, swingAnkles = 0;
+  for (let i = 0; i < 550 && loco.phase === 'climbing'; i++) {
+    const oldProgress = loco.progressS;
+    const { completedTopOut } = loco.update(1 / 120, p, pelvis, 1, 0);
+    pelvis.copy(loco.pose.targetPelvisPos);
+    if (completedTopOut || loco.phase !== 'climbing') break;
+    assert.ok(loco.progressS >= oldProgress);
+    const { lFootPitchOffset, rFootPitchOffset, weightShift } = loco.pose;
+    if (loco.activeLimb === 1 && loco.swingT > 0.55 && weightShift < -0.005) leftLoaded = true;
+    if (loco.activeLimb === 3 && loco.swingT > 0.55 && weightShift > 0.005) rightLoaded = true;
+    if (lFootPitchOffset < -0.02 || rFootPitchOffset < -0.02) {
+      assert.ok(lFootPitchOffset === 0 || rFootPitchOffset === 0);
+      swingAnkles++;
+    }
+  }
+  assert.ok(leftLoaded && rightLoaded && swingAnkles > 10);
+});

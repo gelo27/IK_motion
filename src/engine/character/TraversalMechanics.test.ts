@@ -363,6 +363,9 @@ test('Landing roll dissipates the impact, protects the head, and retains exit mo
   let minPelvisY = Infinity;
   let minHeadY = Infinity;
   let sawRollState = false;
+  let peakInvertedFootLift = 0;
+  gait.pelvisTwist = 0.38;
+  gait.shoulderTwist = -0.45;
 
   for (let i = 0; i < 120 && gait.roll.active; i++) {
     const anchors = ragdoll.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
@@ -375,6 +378,12 @@ test('Landing roll dissipates the impact, protects the head, and retains exit mo
     if (out.traversalTargetPelvis) ragdoll.pelvis.pos.copy(out.traversalTargetPelvis);
     if (out.traversalTargetVel) ragdoll.pelvis.vel.copy(out.traversalTargetVel);
     minPelvisY = Math.min(minPelvisY, gait.roll.targetPelvisPos.y);
+    assert.ok(gait.right.targetPos.clone().sub(gait.left.targetPos).x > 0.16, 'feet do not cross during tuck');
+    if (out.chestOffset.y < -0.3) {
+      peakInvertedFootLift = Math.max(peakInvertedFootLift,
+        Math.min(gait.left.targetPos.y, gait.right.targetPos.y) - gait.roll.targetPelvisPos.y);
+      assert.ok(Math.abs(gait.pelvisTwist) + Math.abs(gait.shoulderTwist) < 0.10, 'settle running twist before inversion');
+    }
     minHeadY = Math.min(minHeadY, gait.roll.targetPelvisPos.y + out.chestOffset.y + out.headOffset.y);
   }
 
@@ -385,6 +394,7 @@ test('Landing roll dissipates the impact, protects the head, and retains exit mo
   assert.ok(gait.roll.targetPelvisPos.z > 1.2);
   assert.ok(minPelvisY < 0.50);
   assert.ok(minHeadY >= 0.18);
+  assert.ok(peakInvertedFootLift > 0.12, "tucked feet rotate with the body instead of aiming at the floor");
 });
 
 test('landing-roll travel guard rejects a low block, a torso-height obstacle, and a ledge', () => {

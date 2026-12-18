@@ -842,6 +842,7 @@ test('Tier 3 heavy landing drives deep crouch and ground-brace hand contacts', (
   const dt = 1 / 120;
   let minPelvisY = 99;
   let sawHandBrace = false;
+  let checkedLegFrames = 0;
 
   for (let i = 0; i < 60; i++) {
     const progress = (i * dt) / 0.82;
@@ -854,6 +855,13 @@ test('Tier 3 heavy landing drives deep crouch and ground-brace hand contacts', (
     );
     if (out.lHandContactActive && out.rHandContactActive && out.lHandTarget.y < 0.35) {
       sawHandBrace = true;
+      if (progress <= 0.43) {
+        checkedLegFrames++;
+        assert.ok(gait.left.locked && gait.right.locked, 'feet stay in the braced stance while hands take weight');
+        assert.ok(gait.left.targetPos.clone().sub(anchors.lHip).dot(anchors.fwd) > -0.18);
+        assert.ok(gait.right.targetPos.clone().sub(anchors.rHip).dot(anchors.fwd) > -0.18);
+        assert.ok(gait.right.targetPos.clone().sub(gait.left.targetPos).dot(anchors.right) > 0.18);
+      }
     }
     ragdoll.applyActiveLocomotionForces(
       dt, params.gravity, params.stiffness, 0, 0, out,
@@ -864,6 +872,7 @@ test('Tier 3 heavy landing drives deep crouch and ground-brace hand contacts', (
     if (ragdoll.pelvis.pos.y < minPelvisY) minPelvisY = ragdoll.pelvis.pos.y;
   }
 
+  assert.ok(checkedLegFrames > 4);
   assert.equal(sawHandBrace, true, 'Tier 3 landing should reach hands down to brace near the floor');
   assert.ok(minPelvisY < 0.62, `Tier 3 landing should crouch deeply (<0.62m), got minPelvisY=${minPelvisY.toFixed(3)}`);
 });
