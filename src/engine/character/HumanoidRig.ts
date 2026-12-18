@@ -1,21 +1,11 @@
 import * as THREE from 'three';
-import type { FootGaitState, GaitController } from './GaitController';
+import type { GaitController } from './GaitController';
 import type { RagdollPhysics } from './RagdollPhysics';
 
 const _dir = new THREE.Vector3();
 const _mid = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _lookTarget = new THREE.Vector3();
-const _footEuler = new THREE.Euler(0, 0, 0, 'YXZ');
-const _footPos = new THREE.Vector3();
-const _footPivot = new THREE.Vector3();
-const _footRotatedPivot = new THREE.Vector3();
-const _footBaseQuat = new THREE.Quaternion();
-const _handDir = new THREE.Vector3();
-const _palmY = new THREE.Vector3();
-const _palmZ = new THREE.Vector3();
-const _palmX = new THREE.Vector3();
-const _palmBasis = new THREE.Matrix4();
 const _fallBasis = new THREE.Matrix4();
 const _fallY = new THREE.Vector3();
 const _fallX = new THREE.Vector3();
@@ -67,10 +57,6 @@ export class HumanoidRig {
   private rUpperArm: THREE.Group;
   private rForearm: THREE.Group;
 
-  private lFootGroup: THREE.Group;
-  private rFootGroup: THREE.Group;
-  private lHandGroup: THREE.Group;
-  private rHandGroup: THREE.Group;
   private contactShadow: THREE.Mesh;
 
   // IK debug indicators
@@ -103,16 +89,6 @@ export class HumanoidRig {
       roughness: 0.28,
       metalness: 0.58,
     });
-    const matBoot = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.78,
-      metalness: 0.06,
-    });
-    const matSole = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.90,
-      metalness: 0.02,
-    });
     const matVisor = new THREE.MeshStandardMaterial({
       color: 0x091526,
       roughness: 0.14,
@@ -123,7 +99,7 @@ export class HumanoidRig {
       roughness: 0.42,
       metalness: 0.12,
     });
-    this.materials.push(matShell, matArmorDark, matLimb, matJoint, matBoot, matSole, matVisor, matHead);
+    this.materials.push(matShell, matArmorDark, matLimb, matJoint, matVisor, matHead);
 
     // 1. Torso / Spine Assembly (composite multi-part)
     this.spineMesh = this.buildTorsoAssembly(matShell, matArmorDark, matJoint);
@@ -143,13 +119,7 @@ export class HumanoidRig {
     this.rUpperArm = this.buildLimbSegment(0.062, 0.054, 0.24, matLimb, matJoint, matArmorDark);
     this.rForearm = this.buildLimbSegment(0.052, 0.044, 0.22, matJoint, matArmorDark, matLimb);
 
-    // 4. Articulated Boots & Hands
-    this.lFootGroup = this.buildBootAssembly(matBoot, matSole, matJoint);
-    this.rFootGroup = this.buildBootAssembly(matBoot, matSole, matJoint);
-    this.lHandGroup = this.buildHandAssembly(matArmorDark, matJoint);
-    this.rHandGroup = this.buildHandAssembly(matArmorDark, matJoint);
-
-    // 5. Ground Contact Shadow Disc
+    // 4. Ground Contact Shadow Disc
     const shadowTex = createRadialShadowTexture();
     this.textures.push(shadowTex);
     const shadowGeo = new THREE.CircleGeometry(0.55, 24);
@@ -165,7 +135,7 @@ export class HumanoidRig {
     this.contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
     this.rootGroup.add(this.contactShadow);
 
-    // 6. Optional IK Debug Markers
+    // 5. Optional IK Debug Markers
     const markerGeo = new THREE.SphereGeometry(0.045, 10, 8);
     this.geometries.push(markerGeo);
     const matFootDbg = new THREE.MeshBasicMaterial({ color: 0x22d3ee, wireframe: true });
@@ -239,21 +209,6 @@ export class HumanoidRig {
     return this.simplePart(new THREE.CapsuleGeometry((rTop+rBot)*0.5, len, 5, 12), matMain);
   }
 
-  private buildBootAssembly(matBoot: THREE.Material, _matSole: THREE.Material, _matTrim: THREE.Material): THREE.Group {
-    const g = this.simplePart(new THREE.CapsuleGeometry(0.055, 0.12, 5, 12), matBoot);
-    g.children[0].rotation.x = Math.PI/2;
-    g.children[0].position.set(0,-0.023,0.035);
-    return g;
-  }
-
-  private buildHandAssembly(matPalm: THREE.Material, _matTrim: THREE.Material): THREE.Group {
-    const g = this.simplePart(new THREE.CapsuleGeometry(0.038, 0.04, 5, 12), matPalm);
-    g.children[0].rotation.x = Math.PI/2;
-    g.children[0].scale.y = 0.85;
-    g.children[0].scale.z = 0.06 / 0.038;
-    return g;
-  }
-
   private orientBetween(group: THREE.Group, pA: THREE.Vector3, pB: THREE.Vector3, yawRef?: number): void {
     _mid.copy(pA).add(pB).multiplyScalar(0.5);
     group.position.copy(_mid);
@@ -267,6 +222,15 @@ export class HumanoidRig {
         group.rotateY(yawRef);
       }
     }
+  }
+
+  // Extend only the visible capsule to the contact radius. Its proximal
+  // end stays at the joint and the physics/IK endpoints remain unchanged.
+  private orientTerminal(group: THREE.Group, tip: THREE.Vector3, joint: THREE.Vector3,
+                         length: number, radius: number, geometryLength: number): void {
+    this.orientBetween(group, tip, joint);
+    group.position.addScaledVector(_dir, -radius * 0.5);
+    group.scale.y = (length + radius) / geometryLength;
   }
 
   public sync(ragdoll: RagdollPhysics, gait: GaitController, showIkDebug: boolean, alpha = 1, frameDt = 0): void {
@@ -291,17 +255,12 @@ export class HumanoidRig {
     this.headGroup.scale.setScalar(h);
     this.lThigh.scale.set(h, p.thighLen / 0.43, h);
     this.rThigh.scale.copy(this.lThigh.scale);
-    this.lShin.scale.set(h, p.shinLen / 0.43, h);
+    this.lShin.scale.set(h, 1, h);
     this.rShin.scale.copy(this.lShin.scale);
     this.lUpperArm.scale.set(h, p.upperArmLen / 0.28, h);
     this.rUpperArm.scale.copy(this.lUpperArm.scale);
-    this.lForearm.scale.set(h, p.forearmLen / 0.26, h);
+    this.lForearm.scale.set(h, 1, h);
     this.rForearm.scale.copy(this.lForearm.scale);
-    this.lFootGroup.scale.setScalar(h);
-    this.rFootGroup.scale.setScalar(h);
-    this.lHandGroup.scale.setScalar(h);
-    this.rHandGroup.scale.setScalar(h);
-
     // Spine, pelvis & neck (orthonormal basis prevents horizontal torso roll/twist)
     const pelvisYaw = ragdoll.facingYaw + gait.pelvisTwist;
     const spineYaw = ragdoll.facingYaw + gait.shoulderTwist * 0.5;
@@ -421,45 +380,15 @@ export class HumanoidRig {
 
     // Legs (notice orientBetween aligns local +Y from pA to pB, so knee->hip keeps top collar at hip)
     this.orientBetween(this.lThigh, lKnee, lHip);
-    this.orientBetween(this.lShin, lFoot, lKnee);
+    this.orientTerminal(this.lShin, lFoot, lKnee, p.shinLen, p.footSoleOffset, 0.464);
     this.orientBetween(this.rThigh, rKnee, rHip);
-    this.orientBetween(this.rShin, rFoot, rKnee);
+    this.orientTerminal(this.rShin, rFoot, rKnee, p.shinLen, p.footSoleOffset, 0.464);
 
     // Arms
     this.orientBetween(this.lUpperArm, lElbow, lShoulder);
-    this.orientBetween(this.lForearm, lHand, lElbow);
+    this.orientTerminal(this.lForearm, lHand, lElbow, p.forearmLen, 0.06 * h, 0.316);
     this.orientBetween(this.rUpperArm, rElbow, rShoulder);
-    this.orientBetween(this.rForearm, rHand, rElbow);
-
-    // Hands: orient palm flat onto wall/ledge surface when bracing or climbing, else align with forearm
-    const out = gait.frameOutput;
-    this.orientHand(
-      this.lHandGroup,
-      lElbow,
-      lHand,
-      out.lHandContactActive ? out.lHandPalmNormal : null,
-      a.fwd
-    );
-    this.orientHand(
-      this.rHandGroup,
-      rElbow,
-      rHand,
-      out.rHandContactActive ? out.rHandPalmNormal : null,
-      a.fwd
-    );
-
-    // Keep the heel/toe contact fixed while the boot rolls around it (disabled while crawling).
-    const flatFootGrounded = ragdoll.grounded && !ragdoll.ragdollMode && !gait.mantle.active && !gait.wallClimb.active && !gait.ladder.active && !out.ropeActive && crawlBlend < 0.35;
-    this.orientFoot(this.lFootGroup, lFoot, gait.left, ragdoll.facingYaw, flatFootGrounded);
-    this.orientFoot(this.rFootGroup, rFoot, gait.right, ragdoll.facingYaw, flatFootGrounded);
-
-    if (ragdoll.ragdollMode) {
-      // Boots follow the shin in passive ragdoll, not the last gait pose.
-      _fallY.subVectors(lKnee, lFoot).normalize();
-      this.lFootGroup.quaternion.setFromUnitVectors(_up, _fallY);
-      _fallY.subVectors(rKnee, rFoot).normalize();
-      this.rFootGroup.quaternion.setFromUnitVectors(_up, _fallY);
-    }
+    this.orientTerminal(this.rForearm, rHand, rElbow, p.forearmLen, 0.06 * h, 0.316);
 
     // Ground Contact Shadow Disc (shifts forward under horizontal torso while crawling)
     const heightAboveFloor = Math.max(0, pelvis.y - ragdoll.groundY - 0.85);
@@ -473,67 +402,12 @@ export class HumanoidRig {
     // Optional IK Debug Markers
     this.debugGroup.visible = showIkDebug;
     if (showIkDebug) {
-      _footPos.copy(gait.left.targetPos);
-      this.lFootMarker.position.copy(_footPos);
+      this.lFootMarker.position.copy(gait.left.targetPos);
       this.rFootMarker.position.copy(gait.right.targetPos);
       this.lKneeMarker.position.copy(gait.left.kneeTarget);
       this.rKneeMarker.position.copy(gait.right.kneeTarget);
-      this.lHandMarker.position.copy(out.lHandTarget);
-      this.rHandMarker.position.copy(out.rHandTarget);
-    }
-  }
-
-  private orientFoot(group: THREE.Group, pos: THREE.Vector3, foot: FootGaitState, bodyYaw: number, grounded: boolean): void {
-    const yaw = foot.yawInitialized ? foot.yaw : bodyYaw;
-    group.position.copy(pos);
-    _footEuler.set(-foot.pitch, yaw, foot.roll, 'YXZ');
-    group.quaternion.setFromEuler(_footEuler);
-    if (!grounded || foot.isSwing || !foot.locked || Math.abs(foot.pivotPitch) < 1e-5) return;
-    // Boot sole spans local Z [-0.08, 0.15], bottom Y = -0.078.
-    _footPivot.set(0, -0.078, foot.pivotPitch > 0 ? -0.08 : 0.15).multiplyScalar(group.scale.x);
-    _footEuler.set(-(foot.pitch - foot.pivotPitch), yaw, foot.roll, 'YXZ');
-    _footBaseQuat.setFromEuler(_footEuler);
-    _footRotatedPivot.copy(_footPivot).applyQuaternion(group.quaternion);
-    _footPivot.applyQuaternion(_footBaseQuat);
-    group.position.add(_footPivot).sub(_footRotatedPivot);
-  }
-
-  private orientHand(
-    handGroup: THREE.Group,
-    elbowPos: THREE.Vector3,
-    handPos: THREE.Vector3,
-    contactNormal: THREE.Vector3 | null,
-    bodyFwd: THREE.Vector3
-  ): void {
-    handGroup.position.copy(handPos);
-    if (contactNormal && contactNormal.lengthSq() > 0.1) {
-      // Align palm's local +Y normal directly with surface normal (pressing palm flat onto wall or ledge)
-      _palmY.copy(contactNormal).normalize();
-      // Preserve finger direction in the contact plane instead of choosing arbitrary twist.
-      _palmZ.subVectors(handPos, elbowPos);
-      _palmZ.addScaledVector(_palmY, -_palmZ.dot(_palmY));
-      if (_palmZ.lengthSq() < 1e-8) {
-        _palmZ.copy(bodyFwd).addScaledVector(_palmY, -bodyFwd.dot(_palmY));
-      }
-      if (_palmZ.lengthSq() < 1e-8) {
-        _palmZ.set(Math.abs(_palmY.x) < 0.9 ? 1 : 0, Math.abs(_palmY.x) < 0.9 ? 0 : 1, 0);
-        _palmZ.addScaledVector(_palmY, -_palmZ.dot(_palmY));
-      }
-      _palmZ.normalize();
-      _palmX.crossVectors(_palmY, _palmZ).normalize();
-      _palmZ.crossVectors(_palmX, _palmY);
-      _palmBasis.makeBasis(_palmX, _palmY, _palmZ);
-      handGroup.quaternion.setFromRotationMatrix(_palmBasis);
-    } else {
-      _handDir.copy(handPos).sub(elbowPos);
-      if (_handDir.lengthSq() > 1e-5) {
-        _handDir.normalize();
-        _lookTarget.copy(handPos).add(_handDir);
-        handGroup.lookAt(_lookTarget);
-      } else {
-        _lookTarget.copy(handPos).add(bodyFwd);
-        handGroup.lookAt(_lookTarget);
-      }
+      this.lHandMarker.position.copy(gait.frameOutput.lHandTarget);
+      this.rHandMarker.position.copy(gait.frameOutput.rHandTarget);
     }
   }
 
