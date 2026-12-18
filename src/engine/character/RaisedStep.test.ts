@@ -13,7 +13,7 @@ const params: SimulationParams = {
   soundEnabled: false, sweeperEnabled: false,
 };
 
-for (const height of [0.34, 0.51]) test(`raised obstacle ${height}m gets a clear lifted and planted foot before pelvic lift`, () => {
+for (const [height, running] of [[0.34, false], [0.51, false], [0.34, true], [0.57, true]] as const) test(`raised obstacle ${height}m (running=${running}) gets a clear lifted and planted foot before pelvic lift`, () => {
   const world = new CollisionWorld();
   world.addOBB(0,-0.5,0,20,1,20,0,0,0,'floor',0.9);
   world.addOBB(0,height/2,2,3,height,2,0,0,0,'stone',0.9);
@@ -33,9 +33,10 @@ for (const height of [0.34, 0.51]) test(`raised obstacle ${height}m gets a clear
     const out = gait.update(dt,world,params,body.pelvis.pos,body.pelvis.vel,a.lHip,a.rHip,a.lShoulder,a.rShoulder,
       a.fwd,a.right,direction,1,0,true,0,0,0,0,false,1,i*dt,0,0,0,0,undefined,0,undefined,undefined,undefined,
       body.lFoot.pos,body.rFoot.pos);
-    const speed = Math.min(2.4, out.stepUpSpeedCap ?? (gait.obstacles.action === 'step-up' ? 1.8 : 2.4));
+    const speed = Math.min(running ? 4.1 : 2.4, out.stepUpSpeedCap ?? (gait.obstacles.action === 'step-up' ? 1.8 : 4.1));
     if (out.stepUpSpeedCap !== undefined) {
       guarded++;
+      if (running) assert.ok(out.stepUpSpeedCap >= 0.60);
       if (out.stepUpSpeedCap > 0 && firstTransferCap === undefined) firstTransferCap = out.stepUpSpeedCap;
       if (firstPlant < 0) {
         const leading = gait.left.isSwing ? gait.left : gait.right.isSwing ? gait.right : undefined;
@@ -58,7 +59,7 @@ for (const height of [0.34, 0.51]) test(`raised obstacle ${height}m gets a clear
     }
     if (firstPlant < 0 && feet.some(([foot,node]) => foot.locked && !foot.isSwing && node.pos.z > front + 0.055 && Math.abs(node.pos.y-(height+0.08)) < 0.052)) firstPlant = i;
     bothOnTop ||= out.stepUpSpeedCap !== undefined && feet.every(([foot,node]) => foot.locked && !foot.isSwing && node.pos.z > front + 0.055 && Math.abs(node.pos.y-(height+0.08)) < 0.06);
-    if ((out.stepUpPushAccel ?? 0) > 0) {
+    if (!running && (out.stepUpPushAccel ?? 0) > 0) {
       assert.ok(firstPlant >= 0, 'rear leg cannot push before the leading foot has planted');
       const trailing = feet.find(([,node]) => node.pos.y < 0.18);
       assert.ok(trailing && trailing[0].locked && !trailing[0].isSwing);
@@ -75,8 +76,9 @@ for (const height of [0.34, 0.51]) test(`raised obstacle ${height}m gets a clear
   }
   const details = JSON.stringify({height,firstLift,firstPlant,firstPelvisRise,guarded,bothOnTop,maxPelvisAfter,prePlantSupportY});
   assert.ok(guarded > 0, details);
-  assert.ok(firstLift >= 0 && firstLift < firstPlant && firstPlant < firstPelvisRise, details);
+  assert.ok(firstLift >= 0 && firstLift < firstPlant && (running || firstPlant < firstPelvisRise), details);
   assert.ok(bothOnTop && maxPelvisAfter > height + 0.76, details);
+  if (running) return;
   assert.ok(prePlantSupportY < 0.151, details);
   assert.ok(maxPush > (height > 0.5 ? 5 : 1), `${details}, maxPush=${maxPush}`);
   assert.ok(firstTransferCap !== undefined && firstTransferCap < 0.10, details);

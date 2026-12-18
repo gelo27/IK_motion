@@ -25,7 +25,7 @@ export const BIOMECH_PRESETS: BiomechPreset[] = [
       stiffness: 1.0,
       gravity: 18.0,
       runStyle: 'athletic',
-      dynamicRunLean: 47,
+      dynamicRunLean: 35,
     },
   },
   {
@@ -41,7 +41,7 @@ export const BIOMECH_PRESETS: BiomechPreset[] = [
       stiffness: 1.15,
       gravity: 18.0,
       runStyle: 'dynamic',
-      dynamicRunLean: 52,
+      dynamicRunLean: 35,
     },
   },
   {
@@ -57,7 +57,7 @@ export const BIOMECH_PRESETS: BiomechPreset[] = [
       stiffness: 1.35,
       gravity: 20.5,
       runStyle: 'athletic',
-      dynamicRunLean: 36,
+      dynamicRunLean: 35,
     },
   },
   {
@@ -73,7 +73,7 @@ export const BIOMECH_PRESETS: BiomechPreset[] = [
       stiffness: 1.05,
       gravity: 18.0,
       runStyle: 'athletic',
-      dynamicRunLean: 44,
+      dynamicRunLean: 35,
     },
   },
   {
@@ -89,7 +89,7 @@ export const BIOMECH_PRESETS: BiomechPreset[] = [
       stiffness: 0.85,
       gravity: 7.5,
       runStyle: 'athletic',
-      dynamicRunLean: 40,
+      dynamicRunLean: 35,
     },
   },
 ];
@@ -132,7 +132,7 @@ export function sanitizeSimulationParams(raw: unknown, fallback: SimulationParam
     soundEnabled: asBool(obj.soundEnabled, fallback.soundEnabled),
     sweeperEnabled: asBool(obj.sweeperEnabled, fallback.sweeperEnabled),
     runStyle,
-    dynamicRunLean: clampNum(obj.dynamicRunLean, 0, 65, fallback.dynamicRunLean ?? 47),
+    dynamicRunLean: clampNum(obj.dynamicRunLean, 0, 65, fallback.dynamicRunLean ?? 35),
   };
 }
 

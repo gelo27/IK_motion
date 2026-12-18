@@ -83,7 +83,7 @@ export function ControlDock({
   };
 
   const runStyle: RunStyle = params.runStyle ?? 'athletic';
-  const dynamicRunLean = params.dynamicRunLean ?? 47;
+  const dynamicRunLean = params.dynamicRunLean ?? 35;
   const toggleRunStyle = () => {
     onUpdateParams({ runStyle: runStyle === 'dynamic' ? 'athletic' : 'dynamic' });
   };
@@ -336,10 +336,10 @@ export function ControlDock({
                     )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    {dynamicRunLean !== 47 && (
+                    {dynamicRunLean !== 35 && (
                       <button
                         type="button"
-                        onClick={() => onUpdateParams({ dynamicRunLean: 47 })}
+                        onClick={() => onUpdateParams({ dynamicRunLean: 35 })}
                         className="text-[11px] text-slate-400 hover:text-slate-200"
                       >
                         скинути

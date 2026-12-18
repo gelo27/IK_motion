@@ -19,6 +19,7 @@ export type AdaptiveActionKind =
   | 'high_step'
   | 'step_over'
   | 'weight_transfer_step_up'
+  | 'running_step_up'
   | 'vault'
   | 'one_hand_climb'
   | 'two_hand_mantle'
@@ -78,6 +79,7 @@ const ACTION_LABELS: Record<AdaptiveActionKind, string> = {
   high_step: 'Високий крок',
   step_over: 'Переступання',
   weight_transfer_step_up: 'Підйом із перенесенням ваги',
+  running_step_up: 'Підскок із розбігу',
   vault: 'Перестрибування з опорою руками',
   one_hand_climb: 'Перелізання з опорою рукою',
   two_hand_mantle: 'Підтягування двома руками',
@@ -93,6 +95,11 @@ const ACTION_LABELS: Record<AdaptiveActionKind, string> = {
 export function maxUnassistedStepHeight(p: AnthropometryConfig): number {
   const scale = p.footSoleOffset / 0.08;
   return p.footSoleOffset + p.shinLen + p.thighLen * 0.09 - 0.02 * scale;
+}
+
+export function minAutomaticMantleHeight(p: AnthropometryConfig): number {
+  const kneeTop = maxUnassistedStepHeight(p);
+  return kneeTop + p.thighLen * 0.30;
 }
 
 /**
@@ -151,7 +158,14 @@ export function evaluateAdaptiveObstacle(input: AdaptiveObstacleInput): Adaptive
     } else if (thinObstacle && hasLandingSpace && speedReadyForVault) {
       action = 'vault';
     } else if (hasTopSpace) {
-      action = obstacleHeight <= maxUnassistedStepHeight(p) ? 'weight_transfer_step_up' : 'two_hand_mantle';
+      if (obstacleHeight <= maxUnassistedStepHeight(p)) {
+        action = 'weight_transfer_step_up';
+      } else if (obstacleHeight >= minAutomaticMantleHeight(p)) {
+        action = 'two_hand_mantle';
+      } else {
+        action = 'blocked';
+        reachable = false;
+      }
     } else if (thinObstacle && hasLandingSpace) {
       action = 'vault';
     } else {
@@ -211,6 +225,15 @@ export function evaluateAdaptiveObstacle(input: AdaptiveObstacleInput): Adaptive
       reachable = false;
       action = 'blocked';
     }
+  }
+
+  // Running can bridge the gap between the comfortable step and the
+  // mandatory hands-first zone, but never on a narrow or obstructed landing.
+  if (headroomClear && hasTopSpace && obstacleDepth >= 0.58 * scale &&
+      obstacleHeight > lm.midShinHeight && obstacleHeight < minAutomaticMantleHeight(p) &&
+      approachSpeed >= 2.75 * scale) {
+    action = 'running_step_up';
+    reachable = true;
   }
 
   const limbReachScore = THREE.MathUtils.clamp(

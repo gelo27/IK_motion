@@ -1996,8 +1996,13 @@ export class SimulationEngine {
 
       if (!passage.active && !gaitOut.mantleActive && !gaitOut.climbActive && !gaitOut.traversalOverrideActive && !this.gait.crawl.isCrawling && this.ragdoll.grounded) {
         const obstacle = this.gait.obstacles.action;
-        if (
+        if (gaitOut.stepApproachBlocked) {
+          // Do not let legacy foot placement climb the gap the adaptive
+          // traversal policy refused. A run-up or normal jump is still possible.
+          targetSpeed = 0;
+        } else if (
           obstacle === 'blocked' &&
+          gaitOut.stepUpSpeedCap === undefined &&
           !terrainProbe.isStairAscent &&
           terrainProbe.aheadNormalY > 0.985 &&
           !(this.gait.adaptiveProbe.found && this.gait.adaptiveProbe.decision.reachable)

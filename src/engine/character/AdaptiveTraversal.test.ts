@@ -7,6 +7,7 @@ import {
   createEmptyAdaptiveProbe,
   evaluateAdaptiveObstacle,
   maxUnassistedStepHeight,
+  minAutomaticMantleHeight,
   probeAdaptiveObstacle,
 } from './AdaptiveTraversal';
 
@@ -163,7 +164,7 @@ test('Adaptive obstacle solver scales thresholds with character height & limb pr
   assert.equal(shortDecision.tier, 'chest');
   assert.equal(shortDecision.action, 'two_hand_mantle');
   assert.equal(tallDecision.tier, 'mid_thigh');
-  assert.equal(tallDecision.action, 'two_hand_mantle');
+  assert.equal(tallDecision.action, 'blocked');
 
   // Landing space missing blocks thin vault
   const noLanding = evaluateAdaptiveObstacle({
@@ -203,7 +204,7 @@ test('probeAdaptiveObstacle detects thin waist rail and deep chest ledge in Coll
   assert.equal(probe.decision.hasLandingSpace, true);
 });
 
-test('Unaided step height follows leg proportions and hands take over just above the limit', () => {
+test('Walking, running and mantling have different proportional height thresholds', () => {
   const short = createAnthropometry(1.45, 0.85);
   const standard = DEFAULT_ANTHROPOMETRY;
   const tall = createAnthropometry(2.15, 1.15);
@@ -211,11 +212,13 @@ test('Unaided step height follows leg proportions and hands take over just above
   assert.ok(maxUnassistedStepHeight(standard) < maxUnassistedStepHeight(tall));
   for (const anthropometry of [short, standard, tall]) {
     const max = maxUnassistedStepHeight(anthropometry);
-    const evalHeight = (obstacleHeight: number) => evaluateAdaptiveObstacle({
-      obstacleHeight, obstacleDepth: 1.2, obstacleWidth: 2, approachSpeed: 1,
+    const evalHeight = (obstacleHeight: number, approachSpeed = 1) => evaluateAdaptiveObstacle({
+      obstacleHeight, obstacleDepth: 1.2, obstacleWidth: 2, approachSpeed,
       hasLandingSpace: true, hasTopSpace: true, headroomClear: true, anthropometry,
     }).action;
     assert.match(evalHeight(max - 0.01), /^(high_step|weight_transfer_step_up)$/);
-    assert.equal(evalHeight(max + 0.015), 'two_hand_mantle');
+    assert.equal(evalHeight(max + 0.015), 'blocked');
+    assert.equal(evalHeight(max + 0.015, 4), 'running_step_up');
+    assert.equal(evalHeight(minAutomaticMantleHeight(anthropometry) + 0.01), 'two_hand_mantle');
   }
 });
