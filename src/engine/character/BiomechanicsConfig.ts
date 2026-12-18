@@ -55,3 +55,45 @@ export function createAnthropometry(height = 1.8, legRatio = 1, armRatio = 1): A
     standingPelvisHeight: (0.072 + 0.86 * l) * h,
   };
 }
+
+export interface BodyLandmarks {
+  ankleHeight: number;
+  midShinHeight: number;
+  kneeHeight: number;
+  midThighHeight: number;
+  pelvisHeight: number;
+  chestHeight: number;
+  headHeight: number;
+  legReach: number;
+  armReach: number;
+  standingGrabReach: number;
+  jumpGrabReach: number;
+}
+
+export function getBodyLandmarks(p: AnthropometryConfig): BodyLandmarks {
+  const scale = p.footSoleOffset / 0.08;
+  const ankleHeight = p.footSoleOffset * 1.25;
+  const kneeHeight = p.footSoleOffset + p.shinLen;
+  const midShinHeight = p.footSoleOffset + p.shinLen * 0.50;
+  const pelvisHeight = p.standingPelvisHeight;
+  const midThighHeight = kneeHeight + (pelvisHeight - kneeHeight) * 0.52;
+  const chestHeight = pelvisHeight + p.spineLen * 0.82;
+  const headHeight = pelvisHeight + p.spineLen + p.neckLen + 0.16 * scale;
+  const legReach = p.thighLen + p.shinLen;
+  const armReach = p.upperArmLen + p.forearmLen;
+  const standingGrabReach = pelvisHeight + p.spineLen + armReach * 0.96;
+  const jumpGrabReach = standingGrabReach + 0.68 * scale;
+  return {
+    ankleHeight,
+    midShinHeight,
+    kneeHeight,
+    midThighHeight,
+    pelvisHeight,
+    chestHeight,
+    headHeight,
+    legReach,
+    armReach,
+    standingGrabReach,
+    jumpGrabReach,
+  };
+}

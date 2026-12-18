@@ -385,34 +385,38 @@ export class HumanoidRig {
     // Crouch takes precedence over horizon-stabilized gaze; crawling pitches head smoothly forward.
     const crawlBlend = gait.frameOutput.crawlBlend ?? 0;
     if (!ragdoll.ragdollMode) {
+      const crouchPitch =
+        THREE.MathUtils.clamp(gait.crouchPhase, 0, 1) *
+        (gait.frameOutput.locomotionState === 'duck_under' ? 0.36 : 0.16);
       if (crawlBlend > 0.05) {
-        const crouchBend = THREE.MathUtils.clamp(gait.crouchPhase, 0, 1) * 0.48;
-        const headPitch = THREE.MathUtils.lerp(crouchBend, gait.frameOutput.headPitch ?? 0, crawlBlend);
+        const headPitch = THREE.MathUtils.lerp(crouchPitch, gait.frameOutput.headPitch ?? 0, crawlBlend);
         this.headGroup.rotateX(headPitch);
       } else if (gait.crouchPhase > 0.005) {
-        this.headGroup.rotateX(THREE.MathUtils.clamp(gait.crouchPhase, 0, 1) * 0.48);
+        this.headGroup.rotateX(crouchPitch);
       }
     }
 
-    if (ragdoll.ragdollMode) {
-      // Render the fallen torso in the same body frame used by physics.
-      _fallY.subVectors(chest, pelvis).normalize();
-      if (_fallY.lengthSq() > 0.5) {
-        _fallX.copy(a.right).addScaledVector(_fallY, -a.right.dot(_fallY)).normalize();
-        if (_fallX.lengthSq() > 0.5) {
-          _fallZ.crossVectors(_fallX, _fallY).normalize();
-          _fallBasis.makeBasis(_fallX, _fallY, _fallZ);
-          this.pelvisMesh.quaternion.setFromRotationMatrix(_fallBasis);
-          this.spineMesh.quaternion.copy(this.pelvisMesh.quaternion);
-          // Head follows the actual neck axis instead of retaining standing gaze.
-          _fallY.subVectors(head, chest).normalize();
+    if (ragdoll.ragdollMode || gait.frameOutput.locomotionState === 'roll') {
+      // Render torso/head in physical roll/ragdoll frame.
+      if (ragdoll.ragdollMode) {
+        _fallY.subVectors(chest, pelvis).normalize();
+        if (_fallY.lengthSq() > 0.5) {
           _fallX.copy(a.right).addScaledVector(_fallY, -a.right.dot(_fallY)).normalize();
-          if (_fallY.lengthSq() > 0.5 && _fallX.lengthSq() > 0.5) {
+          if (_fallX.lengthSq() > 0.5) {
             _fallZ.crossVectors(_fallX, _fallY).normalize();
             _fallBasis.makeBasis(_fallX, _fallY, _fallZ);
-            this.headGroup.quaternion.setFromRotationMatrix(_fallBasis);
+            this.pelvisMesh.quaternion.setFromRotationMatrix(_fallBasis);
+            this.spineMesh.quaternion.copy(this.pelvisMesh.quaternion);
           }
         }
+      }
+      // Head follows the actual neck axis instead of retaining standing horizon gaze.
+      _fallY.subVectors(head, chest).normalize();
+      _fallX.copy(a.right).addScaledVector(_fallY, -a.right.dot(_fallY)).normalize();
+      if (_fallY.lengthSq() > 0.5 && _fallX.lengthSq() > 0.5) {
+        _fallZ.crossVectors(_fallX, _fallY).normalize();
+        _fallBasis.makeBasis(_fallX, _fallY, _fallZ);
+        this.headGroup.quaternion.setFromRotationMatrix(_fallBasis);
       }
     }
 

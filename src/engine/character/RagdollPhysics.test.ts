@@ -1453,6 +1453,7 @@ test('dynamic run style produces sharper body twist, deeper forward lean, higher
     let maxShoulderTwist = 0;
     let maxFootY = 0;
     let chestFwdSum = 0;
+    let velZSum = 0;
     let sampleCount = 0;
     let maxHandLag = 0;
     let maxFootLag = 0;
@@ -1486,6 +1487,7 @@ test('dynamic run style produces sharper body twist, deeper forward lean, higher
         maxShoulderTwist = Math.max(maxShoulderTwist, Math.abs(gait.shoulderTwist));
         maxFootY = Math.max(maxFootY, gait.left.targetPos.y, gait.right.targetPos.y);
         chestFwdSum += gaitOut.chestOffset.z;
+        velZSum += ragdoll.pelvis.vel.z;
         sampleCount += 1;
 
         maxHandLag = Math.max(maxHandLag, ragdoll.lHand.pos.distanceTo(gaitOut.lHandTarget));
@@ -1514,6 +1516,7 @@ test('dynamic run style produces sharper body twist, deeper forward lean, higher
       maxShoulderTwist,
       maxFootY,
       avgChestFwd: chestFwdSum / Math.max(1, sampleCount),
+      avgVelZ: velZSum / Math.max(1, sampleCount),
       maxHandLag,
       maxFootLag,
       minHandRelZ,
@@ -1525,10 +1528,14 @@ test('dynamic run style produces sharper body twist, deeper forward lean, higher
   };
 
   const athletic = simulateRun('athletic', 3.4 * 1.55);
-  const dynamic = simulateRun('dynamic', 3.4 * 1.72);
+  const dynamic = simulateRun('dynamic', 3.4 * 2.35);
 
   assert.equal(athletic.ragdollMode, false);
   assert.equal(dynamic.ragdollMode, false);
+  assert.ok(
+    dynamic.avgVelZ > athletic.avgVelZ + 2.0,
+    `Dynamic run speed (${dynamic.avgVelZ.toFixed(2)} m/s) should substantially exceed athletic (${athletic.avgVelZ.toFixed(2)} m/s)`
+  );
   assert.ok(
     dynamic.maxShoulderTwist > athletic.maxShoulderTwist + 0.08,
     `Dynamic run twist (${dynamic.maxShoulderTwist.toFixed(3)}) should exceed athletic (${athletic.maxShoulderTwist.toFixed(3)})`
@@ -1599,7 +1606,7 @@ test('Dynamic run torso lean responds smoothly to dynamicRunLean setting from 0 
         0, 0, 0, 0, ragdoll.ragdollMode, 1.0, step * dt
       );
       ragdoll.applyActiveLocomotionForces(
-        dt, params.gravity, params.stiffness, 0, 3.4 * 1.72, gaitOut,
+        dt, params.gravity, params.stiffness, 0, 3.4 * 2.35, gaitOut,
         gait.left.targetPos, gait.left.footVel, gait.left.kneeTarget, gait.left.kneeVel,
         gait.right.targetPos, gait.right.footVel, gait.right.kneeTarget, gait.right.kneeVel,
         true, true

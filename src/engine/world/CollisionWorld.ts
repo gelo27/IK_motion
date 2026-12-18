@@ -105,7 +105,7 @@ const _sweepDir = new THREE.Vector3();
 export class CollisionWorld {
   public capsuleBlocked(a: THREE.Vector3, b: THREE.Vector3, radius: number, supportY: number, ignoreId = -1): boolean {
     for(const obb of this.colliders){
-      if(obb.id===ignoreId || obb.aabbMax.y<=supportY+0.012) continue;
+      if(obb.enabled===false || obb.id===ignoreId || obb.aabbMax.y<=supportY+0.012) continue;
       if(Math.max(a.x,b.x)+radius<obb.aabbMin.x || Math.min(a.x,b.x)-radius>obb.aabbMax.x ||
          Math.max(a.y,b.y)+radius<obb.aabbMin.y || Math.min(a.y,b.y)-radius>obb.aabbMax.y ||
          Math.max(a.z,b.z)+radius<obb.aabbMin.z || Math.min(a.z,b.z)-radius>obb.aabbMax.z) continue;
@@ -163,6 +163,28 @@ export class CollisionWorld {
     return obb;
   }
 
+  public removeOBB(obb: OBBCollider): void {
+    const idx = this.colliders.indexOf(obb);
+    if (idx >= 0) this.colliders.splice(idx, 1);
+  }
+
+  public updateOBBTransform(obb: OBBCollider, pos: THREE.Vector3, quat: THREE.Quaternion): void {
+    obb.pos.copy(pos);
+    obb.quat.copy(quat);
+    obb.invQuat.copy(quat).invert();
+    obb.aabbMin.set(Infinity, Infinity, Infinity);
+    obb.aabbMax.set(-Infinity, -Infinity, -Infinity);
+    for (let ix = -1; ix <= 1; ix += 2) {
+      for (let iy = -1; iy <= 1; iy += 2) {
+        for (let iz = -1; iz <= 1; iz += 2) {
+          _corner.set(ix * obb.half.x, iy * obb.half.y, iz * obb.half.z).applyQuaternion(quat).add(pos);
+          obb.aabbMin.min(_corner);
+          obb.aabbMax.max(_corner);
+        }
+      }
+    }
+  }
+
   public clear(): void {
     this.colliders.length = 0;
     this.nextId = 1;
@@ -188,6 +210,7 @@ export class CollisionWorld {
 
     for (let i = 0; i < this.colliders.length; i++) {
       const obb = this.colliders[i];
+      if (obb.enabled === false) continue;
 
       if (!rayIntersectsAABB(origin, invDirX, invDirY, invDirZ, obb.aabbMin, obb.aabbMax, bestT)) {
         continue;
@@ -295,6 +318,7 @@ export class CollisionWorld {
 
     for (let i = 0; i < this.colliders.length; i++) {
       const obb = this.colliders[i];
+      if (obb.enabled === false) continue;
 
       // Broadphase AABB check
       if (

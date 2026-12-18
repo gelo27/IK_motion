@@ -80,7 +80,7 @@ export function classifyCeilingStance(
     }
     return {
       stance: 'crouch',
-      crouchDepth: 0.42 * scale,
+      crouchDepth: 0.22 * scale,
       blocked,
     };
   }
@@ -97,7 +97,10 @@ export function classifyCeilingStance(
     stance = 'kneel_crawl';
   }
 
-  const crouchDepth = stance === 'crouch' ? 0.60 * scale : 0;
+  const adaptiveCrouchT = Number.isFinite(clearance)
+    ? THREE.MathUtils.clamp((1.68 * scale - clearance) / (0.44 * scale), 0, 1)
+    : 0;
+  const crouchDepth = stance === 'crouch' ? THREE.MathUtils.lerp(0.22, 0.50, adaptiveCrouchT) * scale : 0;
   return { stance, crouchDepth, blocked };
 }
 

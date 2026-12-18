@@ -11,7 +11,9 @@ export interface DynamicCrate {
   quat: THREE.Quaternion;
   half: number;
   massKg: number;
+  pushPullOnly?: boolean;
   mesh: THREE.Mesh;
+  collider: OBBCollider;
 }
 
 export interface DynamicBall {
@@ -44,6 +46,7 @@ export const ARENA_TELEPORTS: Record<TeleportId, ArenaTeleport> = {
   rope: { x: 13.5, y: 0.02, z: -6.2, yaw: Math.PI },
   squeeze: { x: 12, y: 0.02, z: 10.0, yaw: 0 },
   ceiling: { x: -12, y: 0.02, z: 2.0, yaw: 0 },
+  adaptive: { x: 21.0, y: 0.02, z: -11.2, yaw: 0 },
 };
 
 function createGridTexture(maxAnisotropy: number): THREE.CanvasTexture {
@@ -446,6 +449,12 @@ export class ArenaBuilder {
       this.scene.add(lipStrip);
     }
 
+    // 5.80m High Drop Tower beside Deck A for testing Ragdoll from extreme height (vs Roll at 3.2m)
+    this.addObstacle(-10.2, 2.90, -7.6, 2.2, 5.80, 3.2, gantrySteelMat, 0, 0, 0, 'stone', 0.92);
+    const highTowerLip = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.92, 0.025, 0.08)), stairEdgeMat);
+    highTowerLip.position.set(-10.2, 5.806, -6.02);
+    this.scene.add(highTowerLip);
+
     // Connecting stairs between Deck A (3.20) -> Deck B (2.40) -> Deck C (2.00) -> Deck D (2.95)
     for (let i = 0; i < 4; i++) {
       const h = 3.00 - i * 0.20;
@@ -464,6 +473,19 @@ export class ArenaBuilder {
     }
 
     const ladderSpecs = [
+      // 0) 5.80m High Drop Tower ladder
+      createLadderDef({
+        id: 'high_tower_steel',
+        kind: 'vertical_steel',
+        bottomCenter: new THREE.Vector3(-10.2, 0.02, -5.80),
+        topCenter: new THREE.Vector3(-10.2, 5.80, -5.80),
+        outHoriz: new THREE.Vector3(0, 0, 1),
+        width: 0.52,
+        rungSpacing: 0.30,
+        topDeckY: 5.80,
+        bottomFloorY: 0.02,
+        topExtensionHeight: 0.85,
+      }),
       // 1) Vertical industrial steel ladder with safety top extension rails
       createLadderDef({
         id: 'vertical_steel',
@@ -531,6 +553,64 @@ export class ArenaBuilder {
       pad.receiveShadow = true;
       this.scene.add(pad);
     }
+
+    // 12. Adaptive Obstacle Traversal & Seating Course (x = 21.0, z = -8.5 .. +18.2)
+    // Ankle curb (0.09m) -> Regular step
+    this.addObstacle(21.0, 0.045, -8.5, 2.6, 0.09, 0.55, stairMatA, 0, 0, 0, 'stone', 0.92);
+    // Mid-shin block (0.26m) -> High step
+    this.addObstacle(21.0, 0.13, -5.8, 2.6, 0.26, 0.65, stairMatB, 0, 0, 0, 'stone', 0.92);
+    // Knee hurdle (0.46m high, 0.18m thin) -> Step-over
+    this.addObstacle(21.0, 0.23, -3.0, 2.6, 0.46, 0.18, climbHoldB, 0, 0, 0, 'wood', 0.90);
+    // Mid-thigh platform (0.70m high, 1.25m deep) -> Weight transfer step-up
+    this.addObstacle(21.0, 0.35, 0.0, 2.6, 0.70, 1.25, stoneMatA, 0, 0, 0, 'stone', 0.92);
+    // Waist-height Vault Fence (0.88m high, 0.22m thin) -> Parkour hand vault
+    this.addObstacle(21.0, 0.44, 3.6, 2.6, 0.88, 0.22, beamMat, 0, 0, 0, 'wood', 0.90);
+    // Overhead Duck-Under Gantry (bottom clearance 1.44m) -> Duck under on the move
+    this.addObstacle(21.0, 1.56, 7.0, 2.6, 0.24, 1.4, woodMat, 0, 0, 0, 'wood', 0.90);
+    this.addObstacle(19.65, 0.84, 7.0, 0.22, 1.68, 0.35, wallMat, 0, 0, 0, 'stone', 0.90);
+    this.addObstacle(22.35, 0.84, 7.0, 0.22, 1.68, 0.35, wallMat, 0, 0, 0, 'stone', 0.90);
+    // Chest-height Mantle Block (1.24m high, 1.5m deep) -> Two-hand mantle
+    this.addObstacle(21.0, 0.62, 10.4, 2.6, 1.24, 1.5, stoneMatB, 0, 0, 0, 'stone', 0.92);
+    // Head-height Jump Grab Ledge (1.74m high, 2.8m wide) -> Jump ledge catch / hang / shimmy / drop
+    this.addObstacle(21.0, 0.87, 14.2, 2.8, 1.74, 1.25, climbWallMat, 0, 0, 0, 'stone', 0.94);
+    const adaptiveLip = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.82, 0.05, 0.09)), climbHoldA);
+    adaptiveLip.position.set(21.0, 1.745, 13.59);
+    this.scene.add(adaptiveLip);
+    // Above-head reach-check barrier (2.95m tall)
+    this.addObstacle(21.0, 1.475, 18.2, 2.6, 2.95, 1.1, wallMat, 0, 0, 0, 'stone', 0.90);
+
+    // Adjacent vertical wall along adaptive lane for wall_lean & wall_slide
+    this.addObstacle(23.35, 1.4, 5.0, 0.55, 2.8, 18.0, wallMat, 0, 0, 0, 'stone', 0.90);
+
+    // Adaptive seating benches (center + adaptive lane, 0.36m and 0.45m heights)
+    this.addObstacle(2.85, 0.225, -0.35, 1.45, 0.45, 0.46, woodMat, 0, 0, 0, 'wood', 0.92);
+    this.addObstacle(18.55, 0.18, -7.8, 1.35, 0.36, 0.46, beamMat, 0, 0, 0, 'wood', 0.92);
+    this.addObstacle(18.55, 0.23, -5.2, 1.35, 0.46, 0.46, woodMat, 0, 0, 0, 'wood', 0.92);
+
+    // 13. Steep Slope Slide (35°) + Slick Low-Friction Ice Runout Zone (x = 4.6, z = 11.0..23.2)
+    const iceMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      roughness: 0.14,
+      metalness: 0.22,
+    });
+    const slideChuteMat = new THREE.MeshStandardMaterial({
+      color: 0x0284c7,
+      roughness: 0.26,
+      metalness: 0.18,
+    });
+    this.materials.push(iceMat, slideChuteMat);
+    // Launch deck at y = 2.10m
+    this.addObstacle(4.6, 1.05, 18.8, 2.8, 2.10, 1.8, stoneMatA, 0, 0, 0, 'stone', 0.92);
+    // Back access stairs rising up to launch deck
+    for (let i = 0; i < 8; i++) {
+      const h = (i + 1) * (2.10 / 9);
+      const sz = 19.91 + (7 - i) * 0.42;
+      this.addObstacle(4.6, h * 0.5, sz, 2.8, h, 0.42, i % 2 === 0 ? stairMatA : stairMatB, 0, 0, 0, 'stairs', 0.92);
+    }
+    // 35° downhill chute (rx = -0.61 rad) sloping toward -Z
+    this.addObstacle(4.6, 0.86, 16.32, 2.8, 0.26, 4.0, slideChuteMat, -0.61, 0, 0, 'ramp', 0.45);
+    // Slick icy runout pad at chute bottom (friction = 0.16)
+    this.addObstacle(4.6, 0.008, 12.9, 3.0, 0.016, 4.2, iceMat, 0, 0, 0, 'floor', 0.16);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -569,29 +649,39 @@ export class ArenaBuilder {
   public spawnCrates(): void {
     for (const c of this.crates) {
       this.scene.remove(c.mesh);
+      this.world.removeOBB(c.collider);
     }
     this.crates.length = 0;
 
-    const specs: Array<{ x: number; y: number; z: number; half: number; massKg: number; matIdx: number }> = [
+    const specs: Array<{ x: number; y: number; z: number; half: number; massKg: number; matIdx: number; pushPullOnly?: boolean }> = [
       { x: -1.45, y: 0.21, z: 2.0, half: 0.19, massKg: 8, matIdx: 0 },
       { x: -2.35, y: 0.23, z: 1.5, half: 0.21, massKg: 14, matIdx: 1 },
       { x: 0.45, y: 0.25, z: 2.45, half: 0.23, massKg: 18, matIdx: 2 },
       { x: 2.05, y: 0.29, z: 1.95, half: 0.27, massKg: 30, matIdx: 3 },
+      { x: -3.65, y: 0.67, z: 2.0, half: 0.65, massKg: 46, matIdx: 3, pushPullOnly: true },
+      { x: 18.6, y: 0.21, z: -2.6, half: 0.20, massKg: 10, matIdx: 0 },
+      { x: 18.6, y: 0.26, z: -0.9, half: 0.25, massKg: 24, matIdx: 3 },
+      { x: 18.4, y: 0.67, z: 1.4, half: 0.65, massKg: 46, matIdx: 3, pushPullOnly: true },
     ];
-    specs.forEach((s) => {
+    specs.forEach((s, idx) => {
       const mesh = new THREE.Mesh(this.crateGeo, this.crateMats[s.matIdx]);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.position.set(s.x, s.y, s.z);
       mesh.scale.setScalar(s.half * 2);
       this.scene.add(mesh);
+      const size = s.half * 2;
+      const collider = this.world.addOBB(s.x, s.y, s.z, size, size, size, 0, 0, 0, 'wood', 0.90, mesh);
+      collider.dynamicCrateId = idx + 1;
       this.crates.push({
         pos: new THREE.Vector3(s.x, s.y, s.z),
         vel: new THREE.Vector3(),
         quat: new THREE.Quaternion(),
         half: s.half,
         massKg: s.massKg,
+        pushPullOnly: s.pushPullOnly,
         mesh,
+        collider,
       });
     });
   }

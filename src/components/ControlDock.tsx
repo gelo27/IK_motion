@@ -7,6 +7,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { BIOMECH_PRESETS, matchesPreset } from '../engine/presets';
 import type { QualityPreset, RunStyle, SimulationParams, TeleportId } from '../engine/types';
 
 interface ControlDockProps {
@@ -14,13 +15,19 @@ interface ControlDockProps {
   ragdollActive: boolean;
   crouchActive: boolean;
   carriedMassKg?: number;
+  pullingMassKg?: number;
   nearbyCrateMassKg?: number;
+  nearbyCrateCanCarry?: boolean;
+  canSit?: boolean;
+  isSitting?: boolean;
   jumpBlocked?: boolean;
   onUpdateParams: (next: Partial<SimulationParams>) => void;
   onTeleport: (id: TeleportId) => void;
   onJump: () => void;
   onToggleCrouch: () => void;
   onToggleCarry: () => void;
+  onTogglePull: () => void;
+  onToggleSit: () => void;
   onToggleRagdoll: () => void;
   onThrowBall: () => void;
   onResetProps: () => void;
@@ -34,6 +41,7 @@ const TELEPORT_LIST: Array<{ id: TeleportId; label: string }> = [
   { id: 'wave', label: 'Хвилі' },
   { id: 'bumps', label: 'Поріжки' },
   { id: 'parkour', label: 'Паркур' },
+  { id: 'adaptive', label: 'Адаптивна смуга' },
   { id: 'climb', label: 'Стіна ↑' },
   { id: 'ladder', label: 'Драбини' },
   { id: 'rope', label: 'Мотузка' },
@@ -48,13 +56,19 @@ export function ControlDock({
   ragdollActive,
   crouchActive,
   carriedMassKg,
+  pullingMassKg,
   nearbyCrateMassKg,
+  nearbyCrateCanCarry,
+  canSit = false,
+  isSitting = false,
   jumpBlocked = false,
   onUpdateParams,
   onTeleport,
   onJump,
   onToggleCrouch,
   onToggleCarry,
+  onTogglePull,
+  onToggleSit,
   onToggleRagdoll,
   onThrowBall,
   onResetProps,
@@ -73,15 +87,17 @@ export function ControlDock({
   const toggleRunStyle = () => {
     onUpdateParams({ runStyle: runStyle === 'dynamic' ? 'athletic' : 'dynamic' });
   };
-  const canToggleCarry = carriedMassKg !== undefined || nearbyCrateMassKg !== undefined;
+  const canCarryNearby = nearbyCrateMassKg !== undefined && (nearbyCrateCanCarry ?? true);
+  const canToggleCarry = carriedMassKg !== undefined || canCarryNearby;
+  const canTogglePull = pullingMassKg !== undefined || nearbyCrateMassKg !== undefined;
   const carryMobileLabel =
-    carriedMassKg !== undefined ? 'Покласти' : nearbyCrateMassKg !== undefined ? 'Взяти' : 'Куб';
+    carriedMassKg !== undefined ? 'Покласти' : canCarryNearby ? 'Взяти' : 'Куб';
   const carryDesktopLabel =
     carriedMassKg !== undefined
       ? `Покласти ${carriedMassKg} кг (E)`
-      : nearbyCrateMassKg !== undefined
-        ? `Взяти ${nearbyCrateMassKg} кг (E)`
-        : 'Куб (E)';
+      : canCarryNearby
+        ? `Підняти ${nearbyCrateMassKg} кг (E)`
+        : 'Підняти (E)';
 
   return (
     <>
@@ -95,7 +111,7 @@ export function ControlDock({
             className={`mobile-action-button hud-surface min-w-14 min-h-11 px-2.5 rounded-xl text-xs font-semibold ${
               carriedMassKg !== undefined
                 ? 'text-amber-100 bg-amber-500/30 border-amber-400/50'
-                : nearbyCrateMassKg !== undefined
+                : canCarryNearby
                   ? 'text-amber-200 border-amber-400/40'
                   : 'text-slate-500 opacity-50'
             }`}>
@@ -117,6 +133,24 @@ export function ControlDock({
           </button>
         </div>
         <div className="flex gap-1.5">
+          <button type="button"
+            disabled={!canTogglePull}
+            onPointerDown={e => { if (e.pointerType !== 'mouse' && canTogglePull) { e.preventDefault(); e.stopPropagation(); onTogglePull(); } }}
+            onClick={e => { if (canTogglePull && (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse')) onTogglePull(); }}
+            className={`mobile-action-button hud-surface min-w-14 min-h-11 px-2 rounded-xl text-xs font-semibold ${
+              pullingMassKg !== undefined ? 'text-sky-100 bg-sky-500/30 border-sky-400/50' : canTogglePull ? 'text-sky-300' : 'text-slate-500 opacity-50'
+            }`}>
+            {pullingMassKg !== undefined ? 'Відпуст.' : 'Тягнути'}
+          </button>
+          <button type="button"
+            disabled={!canSit}
+            onPointerDown={e => { if (e.pointerType !== 'mouse' && canSit) { e.preventDefault(); e.stopPropagation(); onToggleSit(); } }}
+            onClick={e => { if (canSit && (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse')) onToggleSit(); }}
+            className={`mobile-action-button hud-surface min-w-14 min-h-11 px-2 rounded-xl text-xs font-semibold ${
+              isSitting ? 'text-emerald-100 bg-emerald-500/30 border-emerald-400/50' : canSit ? 'text-emerald-300' : 'text-slate-500 opacity-50'
+            }`}>
+            {isSitting ? 'Встати' : 'Сісти'}
+          </button>
           <button type="button"
             onPointerDown={e => { if (e.pointerType !== 'mouse') { e.preventDefault(); e.stopPropagation(); onThrowBall(); } }}
             onClick={e => { if (e.detail === 0 || (e.nativeEvent as PointerEvent).pointerType === 'mouse') onThrowBall(); }}
@@ -167,6 +201,33 @@ export function ControlDock({
                     {tp.label}
                   </button>
                 ))}
+              </div>
+            </div>
+
+            <div className="mb-3 pb-3 border-b border-slate-700/60">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-xs font-semibold text-slate-300">Пресети біомеханіки</span>
+                <span className="text-[10px] text-slate-400">Зберігається автоматично</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {BIOMECH_PRESETS.map((preset) => {
+                  const active = matchesPreset(params, preset);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.description}
+                      onClick={() => onUpdateParams(preset.patch)}
+                      className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition whitespace-nowrap ${
+                        active
+                          ? 'bg-sky-500/25 border-sky-400/40 text-sky-200'
+                          : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700/70'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -388,7 +449,7 @@ export function ControlDock({
             </div>
 
             <div className="mt-3 pt-2.5 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-              <span>WASD / Стрілки — рух · Shift — біг · C — нахилитись · E — взяти/покласти куб · Пробіл — стрибок / встати · R — регдол · F — м&apos;яч</span>
+              <span>WASD / Стрілки — рух · Shift — біг · C — нахилитись · E — підняти куб · G — тягнути · V — сісти/встати · Пробіл — стрибок · R — регдол · F — м&apos;яч</span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -460,16 +521,54 @@ export function ControlDock({
                 disabled={!canToggleCarry}
                 aria-pressed={carriedMassKg !== undefined}
                 onClick={onToggleCarry}
-                title={canToggleCarry ? 'Взяти або покласти куб (E)' : 'Підійдіть до куба, щоб підняти (E)'}
+                title={
+                  canToggleCarry
+                    ? 'Взяти або покласти куб (E)'
+                    : nearbyCrateMassKg !== undefined
+                      ? 'Куб до пліч — штовхайте вперед або тягніть (G)'
+                      : 'Підійдіть до куба, щоб підняти (E)'
+                }
                 className={`px-2 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition ${
                   carriedMassKg !== undefined
                     ? 'bg-amber-500/30 text-amber-100 border-amber-400/50'
-                    : nearbyCrateMassKg !== undefined
+                    : canCarryNearby
                       ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-400/40'
                       : 'bg-slate-800/70 text-slate-500 border-slate-700/60 cursor-not-allowed'
                 }`}
               >
                 {carryDesktopLabel}
+              </button>
+              <button
+                type="button"
+                disabled={!canTogglePull}
+                aria-pressed={pullingMassKg !== undefined}
+                onClick={onTogglePull}
+                title={canTogglePull ? 'Тягнути або відпустити куб (G)' : 'Підійдіть до куба, щоб тягнути (G)'}
+                className={`px-2 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                  pullingMassKg !== undefined
+                    ? 'bg-sky-500/30 text-sky-100 border-sky-400/50'
+                    : nearbyCrateMassKg !== undefined
+                      ? 'bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border-sky-400/40'
+                      : 'bg-slate-800/70 text-slate-500 border-slate-700/60 cursor-not-allowed'
+                }`}
+              >
+                {pullingMassKg !== undefined ? 'Відпустити (G)' : 'Тягнути (G)'}
+              </button>
+              <button
+                type="button"
+                disabled={!canSit}
+                aria-pressed={isSitting}
+                onClick={onToggleSit}
+                title={canSit ? 'Сісти або встати (V)' : 'Підійдіть до лави, щоб сісти (V)'}
+                className={`px-2 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                  isSitting
+                    ? 'bg-emerald-500/30 text-emerald-100 border-emerald-400/50'
+                    : canSit
+                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border-emerald-400/40'
+                      : 'bg-slate-800/70 text-slate-500 border-slate-700/60 cursor-not-allowed'
+                }`}
+              >
+                {isSitting ? 'Встати (V)' : 'Сісти (V)'}
               </button>
               <button
                 type="button"

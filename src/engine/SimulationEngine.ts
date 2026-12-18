@@ -5,6 +5,7 @@ import { ProceduralAudio } from './audio/ProceduralAudio';
 import { GaitController, classifyLandingImpact, evaluateLandingCurve } from './character/GaitController';
 import { HumanoidRig } from './character/HumanoidRig';
 import { RagdollPhysics } from './character/RagdollPhysics';
+import { ReactiveImpactController } from './character/ReactiveImpact';
 import { RopeLocomotion } from './character/RopeLocomotion';
 import { dampValue, wrapAngle } from './math/spring';
 import type {
@@ -40,6 +41,24 @@ const _swingDir = new THREE.Vector3();
 const _launchVel = new THREE.Vector3();
 const _carryAxisY = new THREE.Vector3(0, 1, 0);
 const _crateBeforeResolve = new THREE.Vector3();
+const _boxLocal = new THREE.Vector3();
+const _boxClamped = new THREE.Vector3();
+const _boxNormal = new THREE.Vector3();
+const _invCrateQuat = new THREE.Quaternion();
+const _dropRayOrig = new THREE.Vector3();
+const _dropRayDir = new THREE.Vector3(0, -1, 0);
+const _dropRayHit: RaycastHit = {
+  dist: 0,
+  point: new THREE.Vector3(),
+  normal: new THREE.Vector3(),
+  collider: null as never,
+};
+const _wallRayHit: RaycastHit = {
+  dist: 0,
+  point: new THREE.Vector3(),
+  normal: new THREE.Vector3(),
+  collider: null as never,
+};
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -78,6 +97,7 @@ export class SimulationEngine {
   private arena: ArenaBuilder;
   private ragdoll = new RagdollPhysics();
   private gait = new GaitController();
+  private reactiveImpact = new ReactiveImpactController();
   private ropeLoco = new RopeLocomotion();
   private rig: HumanoidRig;
   private audio = new ProceduralAudio();
@@ -113,6 +133,8 @@ export class SimulationEngine {
   private latestState: HudTelemetry['state'] = 'idle';
   private carriedCrate: DynamicCrate | null = null;
   private nearbyCrate: DynamicCrate | null = null;
+  private pullCrate: DynamicCrate | null = null;
+  private pendingHeavyLiftCrate: DynamicCrate | null = null;
   private readonly carryLoad: CarryLoadState = {
     active: false,
     massKg: 0,
@@ -311,20 +333,109 @@ export class SimulationEngine {
     }
   }
 
-  private findNearestReachableCrate(): DynamicCrate | null {
+  private getCrateSurfaceHoriz(
+    cr: DynamicCrate,
+    px: number,
+    pz: number,
+    outNormal: THREE.Vector3
+  ): number {
+    _invCrateQuat.copy(cr.quat).invert();
+    _boxLocal.set(px - cr.pos.x, 0, pz - cr.pos.z).applyQuaternion(_invCrateQuat);
+    const cx = THREE.MathUtils.clamp(_boxLocal.x, -cr.half, cr.half);
+    const cz = THREE.MathUtils.clamp(_boxLocal.z, -cr.half, cr.half);
+    const dx = _boxLocal.x - cx;
+    const dz = _boxLocal.z - cz;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 1e-4) {
+      outNormal.set(dx / dist, 0, dz / dist).applyQuaternion(cr.quat).setY(0);
+      if (outNormal.lengthSq() > 1e-5) outNormal.normalize();
+      else outNormal.set(0, 0, 1);
+      return dist;
+    }
+    // Inside footprint: choose outward face normal closest to center vector
+    if (Math.abs(_boxLocal.x) >= Math.abs(_boxLocal.z)) {
+      outNormal.set(_boxLocal.x >= 0 ? 1 : -1, 0, 0).applyQuaternion(cr.quat);
+    } else {
+      outNormal.set(0, 0, _boxLocal.z >= 0 ? 1 : -1).applyQuaternion(cr.quat);
+    }
+    outNormal.y = 0;
+    if (outNormal.lengthSq() > 1e-5) outNormal.normalize();
+    else outNormal.set(0, 0, 1);
+    return 0;
+  }
+
+  private resolveSphereAgainstBox(
+    pos: THREE.Vector3,
+    vel: THREE.Vector3 | null,
+    r: number,
+    cr: DynamicCrate,
+    mNode: number,
+    mCrate: number
+  ): boolean {
+    _invCrateQuat.copy(cr.quat).invert();
+    _boxLocal.copy(pos).sub(cr.pos).applyQuaternion(_invCrateQuat);
+    const h = cr.half;
+    _boxClamped.set(
+      THREE.MathUtils.clamp(_boxLocal.x, -h, h),
+      THREE.MathUtils.clamp(_boxLocal.y, -h, h),
+      THREE.MathUtils.clamp(_boxLocal.z, -h, h)
+    );
+    _v1.copy(_boxLocal).sub(_boxClamped);
+    let distSq = _v1.lengthSq();
+    if (distSq >= r * r) return false;
+
+    let pen = 0;
+    if (distSq > 1e-7) {
+      const dist = Math.sqrt(distSq);
+      pen = r - dist;
+      _v1.divideScalar(dist);
+    } else {
+      const px = h - Math.abs(_boxLocal.x);
+      const py = h - Math.abs(_boxLocal.y);
+      const pz = h - Math.abs(_boxLocal.z);
+      if (px <= py && px <= pz) {
+        _v1.set(_boxLocal.x >= 0 ? 1 : -1, 0, 0);
+        pen = px + r;
+      } else if (py <= pz) {
+        _v1.set(0, _boxLocal.y >= 0 ? 1 : -1, 0);
+        pen = py + r;
+      } else {
+        _v1.set(0, 0, _boxLocal.z >= 0 ? 1 : -1);
+        pen = pz + r;
+      }
+    }
+
+    _v1.applyQuaternion(cr.quat).normalize();
+    const wChar = mCrate / (mNode + mCrate);
+    const wCrate = 1 - wChar;
+    pos.addScaledVector(_v1, pen * wChar);
+    cr.pos.addScaledVector(_v1, -pen * wCrate);
+    if (vel) {
+      const relV = _v2.copy(vel).sub(cr.vel).dot(_v1);
+      if (relV < 0) {
+        vel.addScaledVector(_v1, -relV * wChar * 0.65);
+        cr.vel.addScaledVector(_v1, relV * wCrate * 0.85);
+      }
+    }
+    return true;
+  }
+
+  private findNearestReachableCrate(allowPushPullOnly = true): DynamicCrate | null {
     const p = this.ragdoll.pelvis.pos;
     const fwd = this.ragdoll.anchors.fwd;
     let best: DynamicCrate | null = null;
     let bestScore = Infinity;
     for (const cr of this.arena.crates) {
       if (cr === this.carriedCrate) continue;
+      if (!allowPushPullOnly && (cr.pushPullOnly || cr.half > 0.35)) continue;
+      const surfDist = this.getCrateSurfaceHoriz(cr, p.x, p.z, _boxNormal);
+      const dy = Math.abs(cr.pos.y - p.y);
+      if (surfDist > 0.92 || dy > cr.half + 0.78) continue;
       const dx = cr.pos.x - p.x;
       const dz = cr.pos.z - p.z;
       const horiz = Math.hypot(dx, dz);
-      const dy = Math.abs(cr.pos.y - p.y);
-      if (horiz > 1.48 || dy > 1.20) continue;
       const frontDot = horiz > 0.05 ? (dx * fwd.x + dz * fwd.z) / horiz : 1;
-      const score = horiz - frontDot * 0.25;
+      const score = surfDist - frontDot * 0.25;
       if (score < bestScore) {
         bestScore = score;
         best = cr;
@@ -339,26 +450,62 @@ export class SimulationEngine {
     this.carriedCrate = null;
     this.syncCarryLoadState();
 
-    cr.vel.copy(this.ragdoll.pelvis.vel);
     if (toss) {
+      cr.vel.copy(this.ragdoll.pelvis.vel);
       cr.vel.x += (Math.random() - 0.5) * 1.4;
       cr.vel.z += (Math.random() - 0.5) * 1.4;
       cr.vel.y += 0.8;
     } else {
       const fwd = this.ragdoll.anchors.fwd;
-      cr.vel.x += fwd.x * 0.7;
-      cr.vel.z += fwd.z * 0.7;
-      cr.vel.y -= 0.4;
+      const placeDist = 0.52 + cr.half * 1.15;
+      const placeX = this.ragdoll.pelvis.pos.x + fwd.x * placeDist;
+      const placeZ = this.ragdoll.pelvis.pos.z + fwd.z * placeDist;
+      cr.collider.enabled = false;
+      _dropRayOrig.set(placeX, Math.max(this.ragdoll.chest.pos.y + 0.45, cr.pos.y + 0.3), placeZ);
+      const hit = this.world.raycast(_dropRayOrig, _dropRayDir, 2.8, _dropRayHit);
+      if (hit && hit.normal.y > 0.72 && hit.point.y <= this.ragdoll.chest.pos.y + 0.25) {
+        cr.pos.set(placeX, hit.point.y + cr.half + 0.015, placeZ);
+        cr.vel.set(0, -0.15, 0);
+      } else {
+        cr.vel.copy(this.ragdoll.pelvis.vel);
+        cr.vel.x += fwd.x * 0.65;
+        cr.vel.z += fwd.z * 0.65;
+        cr.vel.y -= 0.4;
+      }
+      this.world.updateOBBTransform(cr.collider, cr.pos, cr.quat);
+      cr.collider.enabled = true;
+      cr.mesh.position.copy(cr.pos);
     }
     this.audio.playCrateDrop(cr.massKg);
     this.pushTelemetry(true);
   }
 
-  public toggleCarryCrate(): boolean {
+  public isSitting(): boolean {
+    return this.gait.sit.phase === 'seated' || this.gait.sit.phase === 'sitting_down';
+  }
+
+  public canSit(): boolean {
+    return (
+      this.isSitting() ||
+      (this.gait.seatProbe.found &&
+        !this.ragdoll.ragdollMode &&
+        this.ragdoll.grounded &&
+        !this.carriedCrate &&
+        !this.pullCrate &&
+        !this.gait.heavyLift.active)
+    );
+  }
+
+  public isPulling(): boolean {
+    return !!this.pullCrate;
+  }
+
+  public toggleSit(): boolean {
     this.audio.unlock();
-    if (this.carriedCrate) {
-      this.dropCarriedCrate(false);
-      return false;
+    if (this.carriedCrate) this.dropCarriedCrate(false);
+    if (this.pullCrate) {
+      this.pullCrate = null;
+      this.gait.setPushPullState('none');
     }
     if (
       this.ragdoll.ragdollMode ||
@@ -373,8 +520,89 @@ export class SimulationEngine {
     ) {
       return false;
     }
+    const sitting = this.gait.toggleSit(
+      this.world,
+      this.ragdoll.pelvis.pos,
+      this.ragdoll.anchors.fwd,
+      this.ragdoll.anchors.right,
+      this.ragdoll.groundY
+    );
+    this.pushTelemetry(true);
+    return sitting;
+  }
+
+  public togglePullCrate(): boolean {
+    this.audio.unlock();
+    if (this.pullCrate) {
+      this.pullCrate = null;
+      this.gait.setPushPullState('none');
+      this.pushTelemetry(true);
+      return false;
+    }
+    if (this.carriedCrate) {
+      this.dropCarriedCrate(false);
+    }
+    if (
+      this.ragdoll.ragdollMode ||
+      !this.ragdoll.grounded ||
+      this.ropeLoco.active ||
+      this.gait.ladder.active ||
+      this.gait.mantle.active ||
+      this.gait.wallClimb.active ||
+      this.gait.crawl.isCrawling ||
+      this.gait.narrowPassage.active ||
+      this.gait.sit.phase !== 'none' ||
+      this.ragdoll.getUpBlend <= 0.9
+    ) {
+      return false;
+    }
     const crate = this.findNearestReachableCrate();
     if (!crate) return false;
+    this.pullCrate = crate;
+    this.nearbyCrate = null;
+    this.audio.playCratePickup(Math.min(10, crate.massKg));
+    this.pushTelemetry(true);
+    return true;
+  }
+
+  public toggleCarryCrate(): boolean {
+    this.audio.unlock();
+    if (this.pullCrate) {
+      this.pullCrate = null;
+      this.gait.setPushPullState('none');
+    }
+    if (this.pendingHeavyLiftCrate && this.gait.heavyLift.active) {
+      this.pendingHeavyLiftCrate = null;
+      this.gait.heavyLift.active = false;
+      this.pushTelemetry(true);
+      return false;
+    }
+    if (this.carriedCrate) {
+      this.dropCarriedCrate(false);
+      return false;
+    }
+    if (
+      this.ragdoll.ragdollMode ||
+      !this.ragdoll.grounded ||
+      this.ropeLoco.active ||
+      this.gait.ladder.active ||
+      this.gait.mantle.active ||
+      this.gait.wallClimb.active ||
+      this.gait.crawl.isCrawling ||
+      this.gait.narrowPassage.active ||
+      this.gait.sit.phase !== 'none' ||
+      this.ragdoll.getUpBlend <= 0.9
+    ) {
+      return false;
+    }
+    const crate = this.findNearestReachableCrate(false);
+    if (!crate) return false;
+    if (crate.massKg >= 16) {
+      this.pendingHeavyLiftCrate = crate;
+      this.gait.startHeavyLift(crate.pos, crate.massKg, crate.half, this.ragdoll.pelvis.pos);
+      this.pushTelemetry(true);
+      return true;
+    }
     this.carriedCrate = crate;
     this.nearbyCrate = null;
     this.syncCarryLoadState();
@@ -392,6 +620,9 @@ export class SimulationEngine {
   public resetProps(): void {
     this.carriedCrate = null;
     this.nearbyCrate = null;
+    this.pullCrate = null;
+    this.pendingHeavyLiftCrate = null;
+    this.gait.setPushPullState('none');
     this.syncCarryLoadState();
     this.arena.spawnCrates();
     this.arena.clearBalls();
@@ -402,6 +633,10 @@ export class SimulationEngine {
     const tp = ARENA_TELEPORTS[id] ?? ARENA_TELEPORTS.center;
     this.carriedCrate = null;
     this.nearbyCrate = null;
+    this.pullCrate = null;
+    this.pendingHeavyLiftCrate = null;
+    this.gait.setPushPullState('none');
+    this.reactiveImpact.reset();
     this.syncCarryLoadState();
     this.ropeLoco.reset();
     this.arena.rope.reset();
@@ -497,6 +732,10 @@ export class SimulationEngine {
       this.throwBall();
     } else if (e.code === 'KeyE' || keyLower === 'e' || keyLower === 'у') {
       this.toggleCarryCrate();
+    } else if (e.code === 'KeyV' || keyLower === 'v' || keyLower === 'м') {
+      this.toggleSit();
+    } else if (e.code === 'KeyG' || keyLower === 'g' || keyLower === 'п') {
+      this.togglePullCrate();
     }
   };
 
@@ -711,20 +950,96 @@ export class SimulationEngine {
       _moveDir.set(0, 0, 0);
     }
 
+    if (this.gait.heavyLiftCompleted && this.pendingHeavyLiftCrate) {
+      this.carriedCrate = this.pendingHeavyLiftCrate;
+      this.pendingHeavyLiftCrate = null;
+      this.gait.heavyLiftCompleted = false;
+      this.nearbyCrate = null;
+      this.audio.playCratePickup(this.carriedCrate.massKg);
+      this.pushTelemetry(true);
+    } else if (this.pendingHeavyLiftCrate && !this.gait.heavyLift.active) {
+      this.pendingHeavyLiftCrate = null;
+    }
+
     if (this.carriedCrate && (this.ragdoll.ragdollMode || this.ragdoll.hitStun > 0.35)) {
       this.dropCarriedCrate(true);
     }
     this.syncCarryLoadState();
-    this.nearbyCrate = this.carriedCrate ? null : this.findNearestReachableCrate();
+    this.nearbyCrate = this.carriedCrate || this.pullCrate ? null : this.findNearestReachableCrate();
 
-    const isSprinting = !this.carriedCrate && (this.input.sprint || !!(this.keys['ShiftLeft'] || this.keys['ShiftRight'] || this.chars['shift']));
-    let targetSpeed = this.params.walkSpeed * (isSprinting ? (this.params.runStyle === 'dynamic' ? 1.72 : 1.55) : 1.0) * moveMag;
+    if (
+      this.pullCrate &&
+      (this.ragdoll.ragdollMode ||
+        !this.ragdoll.grounded ||
+        this.carriedCrate ||
+        this.ropeLoco.active ||
+        this.gait.ladder.active ||
+        this.gait.mantle.active ||
+        this.gait.wallClimb.active ||
+        this.gait.crawl.isCrawling ||
+        this.gait.sit.phase !== 'none')
+    ) {
+      this.pullCrate = null;
+    }
+
+    const isSprinting = !this.carriedCrate && !this.pullCrate && (this.input.sprint || !!(this.keys['ShiftLeft'] || this.keys['ShiftRight'] || this.chars['shift']));
+    let targetSpeed = this.params.walkSpeed * (isSprinting ? (this.params.runStyle === 'dynamic' ? 2.35 : 1.55) : 1.0) * moveMag;
     if (this.carriedCrate) {
       targetSpeed *= 1 / (1 + 0.42 * this.carryLoad.loadRatio);
     }
 
+    let isPushingCrate = false;
+    if (this.pullCrate) {
+      targetSpeed *= 1 / (1 + 0.45 * (this.pullCrate.massKg / 20));
+      this.getCrateSurfaceHoriz(this.pullCrate, this.ragdoll.pelvis.pos.x, this.ragdoll.pelvis.pos.z, _boxNormal);
+      this.gait.setPushPullState('pull', this.pullCrate.pos, this.pullCrate.half, this.pullCrate.massKg, _boxNormal);
+    } else if (
+      this.nearbyCrate &&
+      !this.carriedCrate &&
+      this.ragdoll.grounded &&
+      !this.ragdoll.ragdollMode &&
+      moveMag > 0.1 &&
+      !this.gait.crawl.isCrawling &&
+      this.gait.sit.phase === 'none'
+    ) {
+      const surfDist = this.getCrateSurfaceHoriz(
+        this.nearbyCrate,
+        this.ragdoll.pelvis.pos.x,
+        this.ragdoll.pelvis.pos.z,
+        _boxNormal
+      );
+      const dx = this.nearbyCrate.pos.x - this.ragdoll.pelvis.pos.x;
+      const dz = this.nearbyCrate.pos.z - this.ragdoll.pelvis.pos.z;
+      const hDist = Math.hypot(dx, dz);
+      const dotMoveCenter = hDist > 0.02 ? (dx * _moveDir.x + dz * _moveDir.z) / hDist : 0;
+      const dotIntoFace = -(_moveDir.x * _boxNormal.x + _moveDir.z * _boxNormal.z);
+      if (surfDist < 0.72 && (dotIntoFace > 0.35 || dotMoveCenter > 0.45)) {
+        isPushingCrate = true;
+        this.gait.setPushPullState('push', this.nearbyCrate.pos, this.nearbyCrate.half, this.nearbyCrate.massKg, _boxNormal);
+        targetSpeed *= 1 / (1 + 0.32 * (this.nearbyCrate.massKg / 20));
+      } else {
+        this.gait.setPushPullState('none');
+      }
+    } else {
+      this.gait.setPushPullState('none');
+    }
+
     if (this.ragdoll.hitStun > 0) {
       this.ragdoll.hitStun = Math.max(0, this.ragdoll.hitStun - dt);
+    }
+    this.reactiveImpact.step(dt);
+
+    // Enable crate colliders for walkable/climbable support unless actively carried, pulled, or pushed at ground level
+    const minFootY = Math.min(this.ragdoll.lFoot.pos.y, this.ragdoll.rFoot.pos.y);
+    for (const cr of this.arena.crates) {
+      const beingCarriedOrPulled =
+        cr === this.carriedCrate || cr === this.pullCrate || cr === this.pendingHeavyLiftCrate;
+      const beingPushedAtGround =
+        cr === this.nearbyCrate &&
+        isPushingCrate &&
+        this.ragdoll.grounded &&
+        minFootY < cr.pos.y + cr.half - 0.14;
+      cr.collider.enabled = !beingCarriedOrPulled && !beingPushedAtGround;
     }
 
     const anchors = this.ragdoll.updateAnchors(
@@ -1088,13 +1403,91 @@ export class SimulationEngine {
 
     if (moveMag <= 0.08) targetSpeed = 0;
 
+    const pivotEligible =
+      this.ragdoll.grounded &&
+      !this.ragdoll.ragdollMode &&
+      !this.carriedCrate &&
+      !this.pullCrate &&
+      !isPushingCrate &&
+      !this.gait.heavyLift.active &&
+      !this.gait.mantle.active &&
+      !this.gait.wallClimb.active &&
+      !this.gait.vault.active &&
+      !this.gait.roll.active &&
+      !this.gait.ledgeHang.active &&
+      this.gait.sit.phase === 'none' &&
+      !this.gait.crawl.isCrawling &&
+      this.gait.crouchPhase < 0.2 &&
+      this.gait.duckBlend < 0.2 &&
+      !passage.active &&
+      !terrainProbe.isStairAscent &&
+      !terrainProbe.isStairDescent &&
+      this.ragdoll.landingTier === 0 &&
+      this.ragdoll.hitStun <= 0.1 &&
+      this.ragdoll.getUpBlend > 0.9;
+
+    this.gait.momentumPivot.tryTrigger(
+      this.ragdoll.pelvis.vel.x,
+      this.ragdoll.pelvis.vel.z,
+      _moveDir.x,
+      _moveDir.z,
+      moveMag,
+      this.ragdoll.facingYaw,
+      pivotEligible,
+      characterScale
+    );
+    const pivotFrame = this.gait.momentumPivot.step(
+      dt,
+      targetSpeed,
+      _moveDir.x,
+      _moveDir.z,
+      moveMag,
+      pivotEligible
+    );
+
     let turnRate = 0;
     if (!this.ragdoll.ragdollMode) {
-      if (this.gait.mantle.active || this.gait.wallClimb.active) {
-        const targetYaw = this.gait.mantle.active ? this.gait.mantle.targetYaw : this.gait.wallClimb.targetYaw;
+      const hasTraversalYaw =
+        this.gait.mantle.active ||
+        this.gait.wallClimb.active ||
+        this.gait.vault.active ||
+        this.gait.roll.active ||
+        this.gait.ledgeHang.active ||
+        this.gait.sit.phase !== 'none' ||
+        this.gait.heavyLift.active;
+      if (hasTraversalYaw) {
+        const targetYaw = this.gait.mantle.active
+          ? this.gait.mantle.targetYaw
+          : this.gait.wallClimb.active
+            ? this.gait.wallClimb.targetYaw
+            : this.gait.vault.active
+              ? this.gait.vault.targetYaw
+              : this.gait.roll.active
+                ? this.gait.roll.targetYaw
+                : this.gait.ledgeHang.active
+                  ? this.gait.ledgeHang.targetYaw
+                  : this.gait.sit.phase !== 'none'
+                    ? this.gait.sit.targetYaw
+                    : this.gait.heavyLift.targetYaw;
         const diff = wrapAngle(targetYaw - this.ragdoll.facingYaw);
         const deltaYaw = THREE.MathUtils.clamp(diff * Math.min(1, dt * 12), -8 * dt, 8 * dt);
         this.ragdoll.facingYaw = wrapAngle(this.ragdoll.facingYaw + deltaYaw);
+        this.ragdoll.pivotLimbsAroundPelvis(deltaYaw, null, null);
+      } else if (pivotFrame.active) {
+        const diff = wrapAngle(pivotFrame.targetYaw - this.ragdoll.facingYaw);
+        const deltaYaw = THREE.MathUtils.clamp(diff, -12 * dt, 12 * dt);
+        this.ragdoll.facingYaw = wrapAngle(this.ragdoll.facingYaw + deltaYaw);
+        turnRate = deltaYaw / Math.max(1e-4, dt);
+        this.ragdoll.pivotLimbsAroundPelvis(deltaYaw, null, null);
+      } else if (this.pullCrate) {
+        const targetYaw = Math.atan2(
+          this.pullCrate.pos.x - this.ragdoll.pelvis.pos.x,
+          this.pullCrate.pos.z - this.ragdoll.pelvis.pos.z
+        );
+        const diff = wrapAngle(targetYaw - this.ragdoll.facingYaw);
+        const deltaYaw = THREE.MathUtils.clamp(diff * Math.min(1, dt * 10), -6 * dt, 6 * dt);
+        this.ragdoll.facingYaw = wrapAngle(this.ragdoll.facingYaw + deltaYaw);
+        turnRate = deltaYaw / dt;
         this.ragdoll.pivotLimbsAroundPelvis(deltaYaw, null, null);
       } else if (moveMag > 0.08 || passage.active) {
         const targetYaw = passage.active ? Math.atan2(-passage.normal.x,-passage.normal.z) : Math.atan2(_moveDir.x, _moveDir.z);
@@ -1131,6 +1524,11 @@ export class SimulationEngine {
       !this.ragdoll.ragdollMode &&
       (this.gait.mantle.active ||
         this.gait.wallClimb.active ||
+        this.gait.vault.active ||
+        this.gait.roll.active ||
+        this.gait.ledgeHang.active ||
+        this.gait.sit.phase !== 'none' ||
+        this.gait.heavyLift.active ||
         (this.ragdoll.jumpTimer <= 0 &&
           !clearingSlipLedge &&
           terrainProbe.centerY > -9 &&
@@ -1147,8 +1545,11 @@ export class SimulationEngine {
       }
     }
 
-    // GTA 4-5 Euphoria Touchdown Resolution: actively balance & stumble-recover by default; ragdoll ONLY in extreme cases
-    if (this.ragdoll.grounded && !this.ragdoll.wasGrounded && !this.gait.mantle.active && !this.gait.wallClimb.active) {
+    // Height-tiered fall resolution (gravity=18):
+    // 1) Low/Medium (<2.85m, impact <10.2 m/s): stand/absorb with Euphoria stumble recovery
+    // 2) Larger drops (2.9-5.3m, 10.2 <= impact < 14.0, or fast forward drops): landing roll dissipating impact energy
+    // 3) Very large drops (5.4m+, impact >= 14.0 / effective >= 15.2, or inverted crash): natural GTA ragdoll
+    if (this.ragdoll.grounded && !this.ragdoll.wasGrounded && !this.gait.mantle.active && !this.gait.wallClimb.active && !this.gait.roll.active) {
       const impactSpeed = Math.max(0, -this.ragdoll.minVelY);
       const preImpactFlail = this.ragdoll.airFlailIntensity;
       const horizImpact = Math.hypot(this.ragdoll.pelvis.vel.x, this.ragdoll.pelvis.vel.z);
@@ -1161,11 +1562,19 @@ export class SimulationEngine {
       const carryImpactBonus = this.carriedCrate ? this.carryLoad.loadRatio * 0.65 : 0;
       const effectiveImpact = impactSpeed + preImpactFlail * 1.1 + bodyTiltPenalty + carryImpactBonus;
 
-      const extremeDrop = effectiveImpact >= 10.4 || impactSpeed >= 9.6;
-      const extremeCrashTilt = torsoUpright < 0.62 && impactSpeed >= 3.8;
+      const veryHighDrop = effectiveImpact >= 15.2 || impactSpeed >= 14.0;
+      const extremeCrashTilt = torsoUpright < 0.48 && impactSpeed >= 6.0;
       const extremeKnockbackSlam =
-        this.ragdoll.hitStun > 0.30 && (impactSpeed >= 7.0 || (horizImpact >= 4.2 && torsoUpright < 0.80));
-      const triggerImpactRagdoll = extremeDrop || extremeCrashTilt || extremeKnockbackSlam;
+        this.ragdoll.hitStun > 0.30 && (impactSpeed >= 9.0 || (horizImpact >= 4.5 && torsoUpright < 0.75));
+      const triggerImpactRagdoll = veryHighDrop || extremeCrashTilt || extremeKnockbackSlam;
+
+      const triggerRoll =
+        !triggerImpactRagdoll &&
+        this.gait.roll.cooldown <= 0 &&
+        !this.carriedCrate &&
+        !this.pullCrate &&
+        torsoUpright >= 0.45 &&
+        (impactSpeed >= 10.2 || (impactSpeed >= 8.2 && horizImpact >= 2.2));
 
       if (triggerImpactRagdoll) {
         this.ragdoll.registerImpact(effectiveImpact);
@@ -1199,6 +1608,24 @@ export class SimulationEngine {
 
         this.camShakeTrauma = Math.max(this.camShakeTrauma, Math.min(0.42, 0.16 + impactSpeed * 0.025));
         this.audio.playImpact(Math.min(2.2, Math.max(0.75, impactSpeed * 0.25)));
+      } else if (triggerRoll) {
+        if (horizImpact > 0.45) {
+          _v1.set(this.ragdoll.pelvis.vel.x / horizImpact, 0, this.ragdoll.pelvis.vel.z / horizImpact);
+        } else if (moveMag > 0.1) {
+          _v1.copy(_moveDir);
+        } else {
+          _v1.copy(anchors.fwd);
+        }
+        const floorRef = terrainProbe.centerY > -9 ? Math.max(0, terrainProbe.centerY) : 0;
+        this.gait.startRoll(this.ragdoll.pelvis.pos, _v1, floorRef, impactSpeed, horizImpact);
+        this.ragdoll.landingTier = 0;
+        this.ragdoll.landingTimer = 0;
+        this.ragdoll.landingDuration = 0;
+        this.ragdoll.landingSquash = 0;
+        this.ragdoll.stumbleTimer = 0;
+        this.ragdoll.landingBalanceTimer = 0;
+        this.camShakeTrauma = Math.max(this.camShakeTrauma, 0.14);
+        this.audio.playImpact(0.85);
       } else {
         let profile = classifyLandingImpact(impactSpeed);
         if (preImpactFlail > 0.35 && profile.tier < 2) {
@@ -1287,7 +1714,7 @@ export class SimulationEngine {
       this.ragdoll.landingSide = 0;
     }
 
-    // Jump trigger (supports pushing off from a climbing wall with Space)
+    // Jump trigger (supports climbing wall jump, wall_slide kick-off, ledge_hang release, and sit stand-up)
     if (this.input.jumpQueued && !this.ragdoll.ragdollMode && this.gait.wallClimb.active) {
       const pushX = this.gait.wallClimb.wallNormal.x;
       const pushZ = this.gait.wallClimb.wallNormal.z;
@@ -1311,11 +1738,47 @@ export class SimulationEngine {
         n.vel.y = 6.2;
       }
       this.audio.playJump();
+    } else if (this.input.jumpQueued && !this.ragdoll.ragdollMode && this.gait.wallSlideActive) {
+      const pushX = this.gait.wallSlideNormal.x;
+      const pushZ = this.gait.wallSlideNormal.z;
+      this.gait.wallSlideActive = false;
+      this.ragdoll.jumpTimer = 0.26;
+      this.ragdoll.isJumpAirborne = true;
+      this.ragdoll.stumbleTimer = 0;
+      this.ragdoll.airTime = 0;
+      this.ragdoll.airFlailIntensity = 0;
+      this.ragdoll.grounded = false;
+      this.ragdoll.minVelY = 0;
+      for (const n of this.ragdoll.allNodes) {
+        n.vel.x = pushX * 4.2;
+        n.vel.z = pushZ * 4.2;
+        n.vel.y = 7.6;
+      }
+      this.audio.playJump();
+    } else if (this.input.jumpQueued && !this.ragdoll.ragdollMode && this.gait.ledgeHang.active) {
+      const pushX = this.gait.ledgeHang.wallNormal.x;
+      const pushZ = this.gait.ledgeHang.wallNormal.z;
+      this.gait.releaseLedgeHang(0.48);
+      this.ragdoll.jumpTimer = 0.24;
+      this.ragdoll.isJumpAirborne = true;
+      this.ragdoll.grounded = false;
+      this.ragdoll.airTime = 0;
+      this.ragdoll.minVelY = 0;
+      for (const n of this.ragdoll.allNodes) {
+        n.vel.x = pushX * 2.4;
+        n.vel.z = pushZ * 2.4;
+        n.vel.y = 6.5;
+      }
+      this.audio.playJump();
+    } else if (this.input.jumpQueued && !this.ragdoll.ragdollMode && (this.gait.sit.phase === 'seated' || this.gait.sit.phase === 'sitting_down')) {
+      this.toggleSit();
     } else if (
       this.input.jumpQueued &&
       !this.ragdoll.ragdollMode &&
       this.ragdoll.grounded &&
       !this.gait.mantle.active &&
+      !this.gait.vault.active &&
+      !this.gait.heavyLift.active &&
       this.gait.crouchDepth < 0.08 &&
       !this.gait.crawl.isCrawling &&
       !passage.active &&
@@ -1359,6 +1822,7 @@ export class SimulationEngine {
       climbLat = inX * (rightAlign >= 0 ? 1 : -1);
     }
 
+    const wasRolling = this.gait.roll.active;
     const gaitOut = this.gait.update(
       dt,
       this.world,
@@ -1393,11 +1857,43 @@ export class SimulationEngine {
       this.carryLoad
     );
 
+    if (
+      gaitOut.stumbleShouldCollapse &&
+      !this.ragdoll.ragdollMode &&
+      !gaitOut.mantleActive &&
+      !gaitOut.climbActive &&
+      !gaitOut.traversalOverrideActive
+    ) {
+      const hSpd = Math.hypot(this.ragdoll.pelvis.vel.x, this.ragdoll.pelvis.vel.z);
+      this.ragdoll.ragdollMode = true;
+      this.ragdoll.grounded = false;
+      this.ragdoll.autoRecoverEligible = true;
+      this.ragdoll.autoRecoverTimer = 0;
+      this.ragdoll.registerImpact(hSpd + 3.0);
+      this.camShakeTrauma = Math.min(0.42, this.camShakeTrauma + 0.12);
+    }
+
+    if (this.gait.jumpLedgeLaunchRequested && !this.ragdoll.ragdollMode && this.ragdoll.grounded) {
+      this.ragdoll.jumpTimer = 0.28;
+      this.ragdoll.isJumpAirborne = true;
+      this.ragdoll.grounded = false;
+      this.ragdoll.minVelY = 0;
+      for (const n of this.ragdoll.allNodes) {
+        n.vel.y = Math.max(n.vel.y, 7.2);
+        n.vel.x += _moveDir.x * 2.2;
+        n.vel.z += _moveDir.z * 2.2;
+      }
+      this.gait.left.isSwing = false;
+      this.gait.right.isSwing = false;
+      this.audio.playJump();
+    }
+
     // Off-edge loss-of-support triggers active airborne slip & Euphoria balance-flail (NEVER mid-air ragdoll!)
     if (
       !this.ragdoll.ragdollMode &&
       !gaitOut.mantleActive &&
       !gaitOut.climbActive &&
+      !gaitOut.traversalOverrideActive &&
       gaitOut.edgeInstability >= 1.0 &&
       this.ragdoll.slipOffTimer <= 0 &&
       this.ragdoll.airFlailIntensity < 0.85
@@ -1461,7 +1957,7 @@ export class SimulationEngine {
       // Pause/slow forward surge briefly while head/chest drops beneath an upcoming low lintel when crouched
       if (this.gait.crawl.crouchRequested || this.gait.crawl.isCrawling) {
         const aheadClear = this.gait.aheadClearance;
-        if (Number.isFinite(aheadClear) && aheadClear < 1.25 * characterScale && moveMag > 0.05) {
+        if (Number.isFinite(aheadClear) && aheadClear < 1.56 * characterScale && moveMag > 0.05) {
           const floorRef = Math.max(-5, terrainProbe.centerY);
           const bodyTop = Math.max(this.ragdoll.head.pos.y + this.ragdoll.head.r, this.ragdoll.chest.pos.y + this.ragdoll.chest.r);
           if (bodyTop > floorRef + aheadClear - 0.02) {
@@ -1470,15 +1966,43 @@ export class SimulationEngine {
         }
       }
 
-      if (!passage.active && !gaitOut.mantleActive && !gaitOut.climbActive && !this.gait.crawl.isCrawling && this.ragdoll.grounded) {
-        const obstacle=this.gait.obstacles.action;
-        if(obstacle==='blocked' && !terrainProbe.isStairAscent && terrainProbe.aheadNormalY>0.985) targetSpeed=0;
-        else if(obstacle==='step-over') targetSpeed=Math.min(targetSpeed,0.85*characterScale*moveMag);
-        else if(obstacle==='step-up') targetSpeed=Math.min(targetSpeed,1.8*characterScale*moveMag);
+      if (!passage.active && !gaitOut.mantleActive && !gaitOut.climbActive && !gaitOut.traversalOverrideActive && !this.gait.crawl.isCrawling && this.ragdoll.grounded) {
+        const obstacle = this.gait.obstacles.action;
+        if (
+          obstacle === 'blocked' &&
+          !terrainProbe.isStairAscent &&
+          terrainProbe.aheadNormalY > 0.985 &&
+          !(this.gait.adaptiveProbe.found && this.gait.adaptiveProbe.decision.reachable)
+        ) {
+          targetSpeed = 0;
+        } else if (obstacle === 'step-over') {
+          targetSpeed = Math.min(targetSpeed, 1.55 * characterScale * moveMag);
+        } else if (obstacle === 'step-up') {
+          targetSpeed = Math.min(targetSpeed, 1.8 * characterScale * moveMag);
+        }
       }
       const pushPulse = 1.0 + 0.055 * Math.cos(this.gait.cycle * Math.PI * 4) * this.gait.strideWeight;
-      let desiredVx = _moveDir.x * targetSpeed * pushPulse * landingSpeedScale;
-      let desiredVz = _moveDir.z * targetSpeed * pushPulse * landingSpeedScale;
+      let desiredVx = pivotFrame.active
+        ? pivotFrame.desiredVx
+        : _moveDir.x * targetSpeed * pushPulse * landingSpeedScale;
+      let desiredVz = pivotFrame.active
+        ? pivotFrame.desiredVz
+        : _moveDir.z * targetSpeed * pushPulse * landingSpeedScale;
+
+      if (gaitOut.traversalOverrideActive) {
+        desiredVx = 0;
+        desiredVz = 0;
+      }
+
+      if (this.gait.wallSlideActive && !this.ragdoll.ragdollMode) {
+        for (const n of this.ragdoll.allNodes) {
+          if (n.vel.y < -2.1) n.vel.y = -2.1;
+        }
+        const intoWall = this.ragdoll.pelvis.vel.x * this.gait.wallSlideNormal.x + this.ragdoll.pelvis.vel.z * this.gait.wallSlideNormal.z;
+        if (intoWall > 0.2) {
+          this.ragdoll.pelvis.vel.addScaledVector(this.gait.wallSlideNormal, -intoWall * 0.5);
+        }
+      }
 
       if (passage.active) {
         const centerSpeed = THREE.MathUtils.clamp(passage.centerError*5,-0.35,0.35);
@@ -1486,7 +2010,7 @@ export class SimulationEngine {
         desiredVz += passage.normal.z*centerSpeed;
       }
       // Biomechanical hand wall push-off: cancel into-wall crush at arm's reach and push back cleanly if compressed
-      if (!gaitOut.mantleActive && !gaitOut.climbActive && gaitOut.wallPushStrength > 0.02) {
+      if (!gaitOut.mantleActive && !gaitOut.climbActive && !gaitOut.traversalOverrideActive && gaitOut.wallPushStrength > 0.02 && !this.pullCrate && gaitOut.locomotionState !== 'push') {
         const pushNx = gaitOut.wallPushDir.x;
         const pushNz = gaitOut.wallPushDir.z;
         const intoWall = desiredVx * pushNx + desiredVz * pushNz;
@@ -1501,12 +2025,42 @@ export class SimulationEngine {
         desiredVz += pushNz * pushSpeed;
       }
 
+      // Euphoria hand-brace arrest: when stumbling into a wall/crate, reaching hand cushions inward chest velocity
+      if (gaitOut.braceArrestStrength && gaitOut.braceArrestStrength > 0.08 && gaitOut.braceArrestNormal) {
+        const bn = gaitOut.braceArrestNormal;
+        const intoWallChest = this.ragdoll.chest.vel.x * bn.x + this.ragdoll.chest.vel.z * bn.z;
+        if (intoWallChest < -0.15) {
+          const damp = Math.min(1, gaitOut.braceArrestStrength * 11 * dt);
+          this.ragdoll.chest.vel.addScaledVector(bn, -intoWallChest * damp * 0.72);
+          this.ragdoll.pelvis.vel.addScaledVector(bn, -intoWallChest * damp * 0.38);
+        }
+      }
+
       if (this.params.advancedBodyIK && !passage.active) {
         this.ragdoll.applyBodyIK(dt, gaitOut, this.gait.left.targetPos, this.gait.right.targetPos,
           this.gait.left.locked && !this.gait.left.isSwing && this.gait.left.isSupported,
           this.gait.right.locked && !this.gait.right.isSwing && this.gait.right.isSupported,
           this.params.animationLod && this.params.quality === 'mobile' ? 2 : 4);
       }
+
+      // Apply reactive upper-body impact deflection without overriding climbing/sitting/crawl
+      const reactiveAllowed =
+        !gaitOut.mantleActive &&
+        !gaitOut.climbActive &&
+        !gaitOut.ladderActive &&
+        !gaitOut.ropeActive &&
+        !gaitOut.traversalOverrideActive &&
+        !passage.active &&
+        this.gait.sit.phase === 'none' &&
+        this.gait.crawl.crawlBlend < 0.2;
+      if (reactiveAllowed) {
+        gaitOut.chestOffset.add(this.reactiveImpact.chestOffset);
+        gaitOut.headOffset.add(this.reactiveImpact.headOffset);
+      }
+      const effectiveShoulderTwist = reactiveAllowed
+        ? THREE.MathUtils.clamp(this.gait.shoulderTwist + this.reactiveImpact.twistAngle, -0.85, 0.85)
+        : this.gait.shoulderTwist;
+
       this.ragdoll.applyActiveLocomotionForces(
         dt,
         this.params.gravity,
@@ -1526,6 +2080,96 @@ export class SimulationEngine {
         this.gait.right.locked && !this.gait.right.isSwing && this.gait.right.isSupported && this.gait.right.supportGroundY > -9,
         this.carryLoad
       );
+
+      const preChestVx = this.ragdoll.chest.vel.x;
+      const preChestVz = this.ragdoll.chest.vel.z;
+      const preChestSpeed = Math.hypot(preChestVx, preChestVz);
+
+      const wasRecovering = this.ragdoll.recoveryPhase > 0;
+      this.ragdoll.integrateAndSolve(
+        dt,
+        this.params.gravity,
+        this.world,
+        this.gait.pelvisTwist,
+        effectiveShoulderTwist,
+        this.gait.pelvicList,
+        nowMs,
+        (intensity) => this.audio.playImpact(intensity),
+        this.gait.left.isSwing || gaitOut.mantleActive || gaitOut.climbActive || !!gaitOut.traversalFreeFeet,
+        this.gait.right.isSwing || gaitOut.mantleActive || gaitOut.climbActive || !!gaitOut.traversalFreeFeet
+      );
+
+      // Running shoulder/chest bump against walls & obstacles -> reactive torso recoil + stabilization step
+      if (
+        reactiveAllowed &&
+        this.ragdoll.grounded &&
+        !this.pullCrate &&
+        gaitOut.locomotionState !== 'push' &&
+        preChestSpeed > 2.25 &&
+        this.reactiveImpact.wallBumpCooldown <= 0
+      ) {
+        _v1.set(preChestVx / preChestSpeed, 0, preChestVz / preChestSpeed);
+        const wallHit = this.world.raycast(
+          this.ragdoll.chest.pos,
+          _v1,
+          this.ragdoll.chest.r + 0.18,
+          _wallRayHit
+        );
+        if (wallHit && wallHit.normal.y < 0.35 && wallHit.collider.dynamicCrateId === undefined) {
+          const intoSpeed = -(preChestVx * wallHit.normal.x + preChestVz * wallHit.normal.z);
+          if (intoSpeed > 1.95) {
+            const sideDot = -(wallHit.normal.x * anchors.right.x + wallHit.normal.z * anchors.right.z);
+            this.reactiveImpact.applyImpact(wallHit.normal.x, 0.14, wallHit.normal.z, intoSpeed * 1.15, sideDot, false);
+            this.reactiveImpact.wallBumpCooldown = 0.50;
+            this.ragdoll.registerLimbImpact('torso', intoSpeed * 1.2);
+            this.ragdoll.registerLimbImpact(sideDot >= 0 ? 'rArm' : 'lArm', intoSpeed * 1.35);
+            this.gait.limbReflexes.triggerHitReflex(sideDot >= 0 ? 'rArm' : 'lArm', sideDot, intoSpeed * 1.25);
+            this.ragdoll.stumbleTimer = Math.max(this.ragdoll.stumbleTimer, 0.44);
+            this.ragdoll.pelvis.vel.addScaledVector(wallHit.normal, 1.25);
+            this.ragdoll.chest.vel.addScaledVector(wallHit.normal, 1.65);
+            this.gait.stumbleRecovery.trigger(
+              wallHit.normal.x,
+              wallHit.normal.z,
+              THREE.MathUtils.clamp(intoSpeed / 5.5, 0.42, 0.90),
+              this.ragdoll.pelvis.pos,
+              this.ragdoll.lFoot.pos,
+              this.ragdoll.rFoot.pos,
+              this.world,
+              this.params.gravity,
+              this.ragdoll.pelvis.vel,
+              anchors.right,
+              characterScale
+            );
+            this.camShakeTrauma = Math.min(0.35, this.camShakeTrauma + 0.06);
+            this.audio.playImpact(0.45);
+          }
+        }
+      }
+
+      if (wasRecovering && !this.ragdoll.ragdollMode) {
+        this.ragdoll.grounded = true;
+        this.ragdoll.airTime = 0;
+        this.ragdoll.airFlailIntensity = 0;
+        this.ragdoll.slipOffTimer = 0;
+        this.ragdoll.isJumpAirborne = false;
+        this.ragdoll.stumbleTimer = 0;
+        this.gait.resetAt(this.ragdoll.lFoot.pos, this.ragdoll.rFoot.pos, this.ragdoll.lKnee.pos, this.ragdoll.rKnee.pos);
+      } else if (wasRolling && !this.gait.roll.active && !this.ragdoll.ragdollMode) {
+        this.ragdoll.grounded = true;
+        this.ragdoll.minVelY = 0;
+        this.ragdoll.airTime = 0;
+        this.ragdoll.airFlailIntensity = 0;
+        const exitVel = this.gait.roll.targetPelvisVel;
+        for (const n of this.ragdoll.allNodes) {
+          n.vel.x = exitVel.x;
+          n.vel.z = exitVel.z;
+          n.vel.y = 0;
+        }
+        this.gait.left.plantedPos.copy(this.gait.roll.lFootSpot);
+        this.gait.right.plantedPos.copy(this.gait.roll.rFootSpot);
+      }
+      this.stepDynamicProps(dt, nowMs);
+      return;
     }
 
     const wasRecovering = this.ragdoll.recoveryPhase > 0;
@@ -1538,8 +2182,8 @@ export class SimulationEngine {
       this.gait.pelvicList,
       nowMs,
       (intensity) => this.audio.playImpact(intensity),
-      this.gait.left.isSwing || gaitOut.mantleActive || gaitOut.climbActive,
-      this.gait.right.isSwing || gaitOut.mantleActive || gaitOut.climbActive
+      this.gait.left.isSwing || gaitOut.mantleActive || gaitOut.climbActive || !!gaitOut.traversalFreeFeet,
+      this.gait.right.isSwing || gaitOut.mantleActive || gaitOut.climbActive || !!gaitOut.traversalFreeFeet
     );
 
     if (wasRecovering && !this.ragdoll.ragdollMode) {
@@ -1550,6 +2194,19 @@ export class SimulationEngine {
       this.ragdoll.isJumpAirborne = false;
       this.ragdoll.stumbleTimer = 0;
       this.gait.resetAt(this.ragdoll.lFoot.pos, this.ragdoll.rFoot.pos, this.ragdoll.lKnee.pos, this.ragdoll.rKnee.pos);
+    } else if (wasRolling && !this.gait.roll.active && !this.ragdoll.ragdollMode) {
+      this.ragdoll.grounded = true;
+      this.ragdoll.minVelY = 0;
+      this.ragdoll.airTime = 0;
+      this.ragdoll.airFlailIntensity = 0;
+      const exitVel = this.gait.roll.targetPelvisVel;
+      for (const n of this.ragdoll.allNodes) {
+        n.vel.x = exitVel.x;
+        n.vel.z = exitVel.z;
+        n.vel.y = 0;
+      }
+      this.gait.left.plantedPos.copy(this.gait.roll.lFootSpot);
+      this.gait.right.plantedPos.copy(this.gait.roll.rFootSpot);
     }
     this.stepDynamicProps(dt, nowMs);
   }
@@ -1576,6 +2233,7 @@ export class SimulationEngine {
       this.arena.sweeperGroup.rotation.y = this.arena.sweeperAngle;
       _armDir.set(Math.cos(this.arena.sweeperAngle), 0, -Math.sin(this.arena.sweeperAngle));
       const armCenter = this.arena.sweeperGroup.position;
+      const rightAxis = this.ragdoll.anchors.right;
 
       for (const n of this.ragdoll.allNodes) {
         _v1.copy(n.pos).sub(armCenter);
@@ -1588,22 +2246,56 @@ export class SimulationEngine {
           _v2.divideScalar(d);
           n.pos.addScaledVector(_v2, minD - d);
           _tangent.set(-_armDir.z, 0, _armDir.x).multiplyScalar(proj * 2.2);
-          n.vel.addScaledVector(_v2, 4.6).addScaledVector(_tangent, 0.85);
-          this.ragdoll.hitStun = 0.65;
-          this.ragdoll.registerImpact(Math.hypot(4.6, proj * 2.2 * 0.85), n === this.ragdoll.head);
-          this.camShakeTrauma = Math.min(0.45, this.camShakeTrauma + 0.22);
+          n.vel.addScaledVector(_v2, 4.4).addScaledVector(_tangent, 0.85);
+          const impactSpeed = Math.hypot(4.4, proj * 2.2 * 0.85);
+          const isUpperNode =
+            n === this.ragdoll.chest ||
+            n === this.ragdoll.head ||
+            n === this.ragdoll.lElbow ||
+            n === this.ragdoll.rElbow;
+          if (isUpperNode || n === this.ragdoll.pelvis) {
+            const sideDot = _v1.copy(n.pos).sub(this.ragdoll.chest.pos).dot(rightAxis) / 0.25;
+            this.reactiveImpact.applyImpact(_v2.x, 0.12, _v2.z, impactSpeed, sideDot, n === this.ragdoll.head);
+          }
+          this.ragdoll.stumbleTimer = Math.max(this.ragdoll.stumbleTimer, 0.56);
+          if (this.ragdoll.grounded && !this.ragdoll.ragdollMode) {
+            this.gait.stumbleRecovery.trigger(
+              _v2.x + _tangent.x * 0.18,
+              _v2.z + _tangent.z * 0.18,
+              THREE.MathUtils.clamp(impactSpeed / 7.5, 0.55, 1.0),
+              this.ragdoll.pelvis.pos,
+              this.ragdoll.lFoot.pos,
+              this.ragdoll.rFoot.pos,
+              this.world,
+              this.params.gravity,
+              this.ragdoll.pelvis.vel,
+              rightAxis,
+              this.ragdoll.anthropometry.footSoleOffset / 0.08
+            );
+          }
+          if (n === this.ragdoll.head || impactSpeed > 6.2 || !this.ragdoll.grounded) {
+            this.ragdoll.hitStun = Math.max(this.ragdoll.hitStun, 0.45);
+          } else {
+            this.ragdoll.hitStun = Math.max(this.ragdoll.hitStun, 0.14);
+          }
+          const hitRegion = this.ragdoll.registerLimbImpact(n, impactSpeed);
+          const hitSideDot = _v1.copy(n.pos).sub(this.ragdoll.chest.pos).dot(rightAxis) / 0.25;
+          this.gait.limbReflexes.triggerHitReflex(hitRegion, hitSideDot, impactSpeed);
+          this.ragdoll.registerImpact(impactSpeed, n === this.ragdoll.head);
+          this.camShakeTrauma = Math.min(0.45, this.camShakeTrauma + 0.18);
           if (nowMs - this.ragdoll.lastImpactTime > 140) {
-            this.audio.playImpact(1.4);
+            this.audio.playImpact(1.25);
             this.ragdoll.lastImpactTime = nowMs;
           }
         }
       }
     }
 
-    // Crates (carried crate follows hands with world pushback; free crates have mass-weighted collisions)
+    // Crates (carried crate follows hands; pulled crate tethers cleanly in front; free crates sync colliders & support standing/stacking)
     for (let i = 0; i < this.arena.crates.length; i++) {
       const cr = this.arena.crates[i];
       if (cr === this.carriedCrate) {
+        cr.collider.enabled = false;
         cr.pos.lerp(this.gait.carryHoldPos, Math.min(1, 24 * dt));
         _crateBeforeResolve.copy(cr.pos);
         if (this.world.resolveSphere(cr.pos, null, cr.half, 0.04, 0.85)) {
@@ -1615,7 +2307,45 @@ export class SimulationEngine {
         cr.quat.setFromAxisAngle(_carryAxisY, this.ragdoll.facingYaw);
         cr.mesh.position.copy(cr.pos);
         cr.mesh.quaternion.copy(cr.quat);
+        this.world.updateOBBTransform(cr.collider, cr.pos, cr.quat);
         continue;
+      }
+
+      if (cr === this.pendingHeavyLiftCrate && this.gait.heavyLift.active) {
+        cr.collider.enabled = false;
+        cr.pos.lerp(this.gait.carryHoldPos, Math.min(1, 18 * dt));
+        cr.vel.set(0, 0, 0);
+        cr.quat.setFromAxisAngle(_carryAxisY, this.ragdoll.facingYaw);
+        cr.mesh.position.copy(cr.pos);
+        cr.mesh.quaternion.copy(cr.quat);
+        this.world.updateOBBTransform(cr.collider, cr.pos, cr.quat);
+        continue;
+      }
+
+      if (cr === this.pullCrate) {
+        cr.collider.enabled = false;
+        const charScale = this.ragdoll.anthropometry.footSoleOffset / 0.08;
+        const holdDist = 0.42 * charScale + cr.half * 1.05;
+        const fwd = this.ragdoll.anchors.fwd;
+        const goalX = this.ragdoll.pelvis.pos.x + fwd.x * holdDist;
+        const goalZ = this.ragdoll.pelvis.pos.z + fwd.z * holdDist;
+        cr.vel.x = (goalX - cr.pos.x) * 14;
+        cr.vel.z = (goalZ - cr.pos.z) * 14;
+        cr.vel.y -= this.params.gravity * dt;
+        cr.pos.addScaledVector(cr.vel, dt);
+        this.world.resolveSphere(cr.pos, cr.vel, cr.half, 0.14, 0.84);
+        cr.quat.setFromAxisAngle(_carryAxisY, this.ragdoll.facingYaw);
+        cr.mesh.position.copy(cr.pos);
+        cr.mesh.quaternion.copy(cr.quat);
+        this.world.updateOBBTransform(cr.collider, cr.pos, cr.quat);
+        continue;
+      }
+
+      if (this.latestState === 'push' && cr === this.nearbyCrate) {
+        this.getCrateSurfaceHoriz(cr, this.ragdoll.pelvis.pos.x, this.ragdoll.pelvis.pos.z, _boxNormal);
+        const pushGain = Math.max(0.24, 1.4 - cr.massKg * 0.020);
+        cr.vel.x -= _boxNormal.x * pushGain * 6.8 * dt;
+        cr.vel.z -= _boxNormal.z * pushGain * 6.8 * dt;
       }
 
       cr.vel.y -= this.params.gravity * dt;
@@ -1623,59 +2353,90 @@ export class SimulationEngine {
       cr.vel.x *= crateDrag;
       cr.vel.z *= crateDrag;
       cr.pos.addScaledVector(cr.vel, dt);
-      this.world.resolveSphere(cr.pos, cr.vel, cr.half, 0.14, 0.84);
+
+      // Disable own collider while resolving against static world and other resting crates
+      cr.collider.enabled = false;
+      this.world.resolveSphere(cr.pos, cr.vel, cr.half, 0.08, 0.80);
 
       const mCrate = cr.massKg / 5;
+      const skipHandPushback =
+        (this.latestState === 'push' && cr === this.nearbyCrate) || cr === this.pullCrate;
+      const crateTopY = cr.pos.y + cr.half;
       for (const n of this.ragdoll.allNodes) {
-        _v1.copy(n.pos).sub(cr.pos);
-        const dist = _v1.length();
-        const minD = n.r + cr.half * 1.12;
-        if (dist < minD && dist > 1e-5) {
-          _v1.divideScalar(dist);
-          const pen = minD - dist;
-          const wChar = mCrate / (n.mass + mCrate);
-          const wCrate = 1 - wChar;
-          n.pos.addScaledVector(_v1, pen * wChar);
-          cr.pos.addScaledVector(_v1, -pen * wCrate);
-          const relV = _v2.copy(n.vel).sub(cr.vel).dot(_v1);
-          if (relV < 0) {
-            n.vel.addScaledVector(_v1, -relV * wChar * 0.65);
-            cr.vel.addScaledVector(_v1, relV * wCrate * 0.85);
-          }
+        if (skipHandPushback && (n === this.ragdoll.lHand || n === this.ragdoll.rHand)) continue;
+        // Let feet stand cleanly on top of a crate without sliding it out or shoving it through the floor
+        if ((n === this.ragdoll.lFoot || n === this.ragdoll.rFoot) && n.pos.y >= crateTopY - 0.04) {
+          continue;
         }
+        this.resolveSphereAgainstBox(n.pos, n.vel, n.r, cr, n.mass, mCrate);
       }
       cr.mesh.position.copy(cr.pos);
       cr.mesh.quaternion.copy(cr.quat);
+      this.world.updateOBBTransform(cr.collider, cr.pos, cr.quat);
+      cr.collider.enabled = true;
     }
 
-    // Crate-vs-crate separation so stacked/pushed cubes never interpenetrate
+    // Crate-vs-crate AABB separation with stacking static-friction damping
     for (let i = 0; i < this.arena.crates.length; i++) {
       const a = this.arena.crates[i];
       for (let j = i + 1; j < this.arena.crates.length; j++) {
         const b = this.arena.crates[j];
         if (a === this.carriedCrate || b === this.carriedCrate) continue;
-        _v1.copy(b.pos).sub(a.pos);
-        const dist = _v1.length();
-        const minD = (a.half + b.half) * 1.04;
-        if (dist < minD && dist > 1e-5) {
-          _v1.divideScalar(dist);
-          const pen = minD - dist;
+        const dx = b.pos.x - a.pos.x;
+        const dy = b.pos.y - a.pos.y;
+        const dz = b.pos.z - a.pos.z;
+        const sumHalf = a.half + b.half;
+        const ox = sumHalf - Math.abs(dx);
+        const oy = sumHalf - Math.abs(dy);
+        const oz = sumHalf - Math.abs(dz);
+        if (ox > 0 && oy > 0 && oz > 0) {
           const wA = b.massKg / (a.massKg + b.massKg);
           const wB = 1 - wA;
-          a.pos.addScaledVector(_v1, -pen * wA);
-          b.pos.addScaledVector(_v1, pen * wB);
-          const relV = _v2.copy(b.vel).sub(a.vel).dot(_v1);
-          if (relV < 0) {
-            a.vel.addScaledVector(_v1, relV * wA);
-            b.vel.addScaledVector(_v1, -relV * wB);
+          if (ox <= oy && ox <= oz) {
+            const sx = dx >= 0 ? 1 : -1;
+            a.pos.x -= sx * ox * wA;
+            b.pos.x += sx * ox * wB;
+            const relV = (b.vel.x - a.vel.x) * sx;
+            if (relV < 0) {
+              a.vel.x += sx * relV * wA;
+              b.vel.x -= sx * relV * wB;
+            }
+          } else if (oz <= oy) {
+            const sz = dz >= 0 ? 1 : -1;
+            a.pos.z -= sz * oz * wA;
+            b.pos.z += sz * oz * wB;
+            const relV = (b.vel.z - a.vel.z) * sz;
+            if (relV < 0) {
+              a.vel.z += sz * relV * wA;
+              b.vel.z -= sz * relV * wB;
+            }
+          } else {
+            const sy = dy >= 0 ? 1 : -1;
+            a.pos.y -= sy * oy * wA;
+            b.pos.y += sy * oy * wB;
+            const relV = (b.vel.y - a.vel.y) * sy;
+            if (relV < 0) {
+              a.vel.y += sy * relV * wA;
+              b.vel.y -= sy * relV * wB;
+            }
+            // Horizontal friction when one crate sits squarely on top of another
+            const topCrate = sy > 0 ? b : a;
+            const botCrate = sy > 0 ? a : b;
+            const damp = Math.max(0, 1 - 14 * dt);
+            topCrate.vel.x = botCrate.vel.x + (topCrate.vel.x - botCrate.vel.x) * damp;
+            topCrate.vel.z = botCrate.vel.z + (topCrate.vel.z - botCrate.vel.z) * damp;
           }
           a.mesh.position.copy(a.pos);
           b.mesh.position.copy(b.pos);
+          this.world.updateOBBTransform(a.collider, a.pos, a.quat);
+          this.world.updateOBBTransform(b.collider, b.pos, b.quat);
         }
       }
     }
 
-    // Thrown balls
+    // Thrown balls (collides with world, crates, feet kicks, and upper-body reactive impacts)
+    const charFwd = this.ragdoll.anchors.fwd;
+    const charRight = this.ragdoll.anchors.right;
     for (let i = this.arena.balls.length - 1; i >= 0; i--) {
       const b = this.arena.balls[i];
       b.life -= dt;
@@ -1691,6 +2452,20 @@ export class SimulationEngine {
         this.audio.playImpact(0.55);
       }
 
+      // Ball vs free crates (impulse + crate knockback)
+      for (const cr of this.arena.crates) {
+        if (cr === this.carriedCrate) continue;
+        const preSpeed = b.vel.length();
+        if (this.resolveSphereAgainstBox(b.pos, b.vel, b.r, cr, 0.45, cr.massKg / 5)) {
+          if (preSpeed > 2.2) {
+            this.audio.playImpact(Math.min(1.2, preSpeed * 0.14));
+          }
+          cr.mesh.position.copy(cr.pos);
+          this.world.updateOBBTransform(cr.collider, cr.pos, cr.quat);
+        }
+      }
+
+      // Ball vs character nodes
       for (const n of this.ragdoll.allNodes) {
         _v1.copy(n.pos).sub(b.pos);
         const dist = _v1.length();
@@ -1698,20 +2473,81 @@ export class SimulationEngine {
         if (dist < minD && dist > 1e-5) {
           _v1.divideScalar(dist);
           const pen = minD - dist;
-          n.pos.addScaledVector(_v1, pen * 0.7);
-          b.pos.addScaledVector(_v1, -pen * 0.3);
+          const isFootOrShin =
+            n === this.ragdoll.lFoot ||
+            n === this.ragdoll.rFoot ||
+            n === this.ragdoll.lKnee ||
+            n === this.ragdoll.rKnee;
+
+          if (isFootOrShin && !this.ragdoll.ragdollMode) {
+            // Foot / shin kick & dribble without tripping the character
+            b.pos.addScaledVector(_v1, -pen);
+            const charSpeed = Math.hypot(this.ragdoll.pelvis.vel.x, this.ragdoll.pelvis.vel.z);
+            const footSpeed = Math.hypot(n.vel.x, n.vel.z);
+            const kickPower = Math.max(2.6, footSpeed * 1.15 + charSpeed * 0.95);
+            const kickDirX = Math.abs(n.vel.x) + Math.abs(n.vel.z) > 0.35 ? n.vel.x : charFwd.x;
+            const kickDirZ = Math.abs(n.vel.x) + Math.abs(n.vel.z) > 0.35 ? n.vel.z : charFwd.z;
+            const kdLen = Math.hypot(kickDirX, kickDirZ);
+            const kx = kdLen > 1e-4 ? kickDirX / kdLen : -_v1.x;
+            const kz = kdLen > 1e-4 ? kickDirZ / kdLen : -_v1.z;
+            b.vel.x = kx * kickPower - _v1.x * 1.4;
+            b.vel.z = kz * kickPower - _v1.z * 1.4;
+            b.vel.y = Math.max(b.vel.y, 1.5 + kickPower * 0.32);
+            this.audio.playStep(Math.min(1.0, kickPower * 0.18), 'wood');
+            continue;
+          }
+
+          n.pos.addScaledVector(_v1, pen * 0.65);
+          b.pos.addScaledVector(_v1, -pen * 0.35);
           const relV = _v2.copy(b.vel).sub(n.vel).dot(_v1);
           if (relV > 0) {
-            n.vel.addScaledVector(_v1, relV * 1.25);
+            n.vel.addScaledVector(_v1, relV * 1.15);
             if (n !== this.ragdoll.pelvis) {
-              this.ragdoll.pelvis.vel.addScaledVector(_v1, relV * 0.45);
+              this.ragdoll.pelvis.vel.addScaledVector(_v1, relV * 0.35);
             }
-            if (relV > 2.0) {
-              this.ragdoll.registerImpact(relV, n === this.ragdoll.head);
-              this.ragdoll.hitStun = Math.max(this.ragdoll.hitStun, Math.min(1.0, relV * 0.085));
-              this.camShakeTrauma = Math.min(0.45, this.camShakeTrauma + relV * 0.025);
+            if (relV > 1.4) {
+              const sideDot = _v2.copy(n.pos).sub(this.ragdoll.chest.pos).dot(charRight) / 0.25;
+              this.reactiveImpact.applyImpact(
+                _v1.x,
+                _v1.y,
+                _v1.z,
+                relV,
+                sideDot,
+                n === this.ragdoll.head
+              );
+              this.ragdoll.stumbleTimer = Math.max(
+                this.ragdoll.stumbleTimer,
+                THREE.MathUtils.clamp(relV * 0.06, 0.34, 0.68)
+              );
+              if (this.ragdoll.grounded && !this.ragdoll.ragdollMode) {
+                this.gait.stumbleRecovery.trigger(
+                  _v1.x,
+                  _v1.z,
+                  THREE.MathUtils.clamp(relV / 8.0, 0.38, 0.98),
+                  this.ragdoll.pelvis.pos,
+                  this.ragdoll.lFoot.pos,
+                  this.ragdoll.rFoot.pos,
+                  this.world,
+                  this.params.gravity,
+                  this.ragdoll.pelvis.vel,
+                  charRight,
+                  this.ragdoll.anthropometry.footSoleOffset / 0.08
+                );
+              }
+              if (relV > 1.8) {
+                const hitRegion = this.ragdoll.registerLimbImpact(n, relV);
+                const sideDot = _v2.copy(n.pos).sub(this.ragdoll.chest.pos).dot(charRight) / 0.25;
+                this.gait.limbReflexes.triggerHitReflex(hitRegion, sideDot, relV);
+                if (relV > 2.0) {
+                  this.ragdoll.registerImpact(relV, n === this.ragdoll.head);
+                  if (relV > 8.5 || n === this.ragdoll.head) {
+                    this.ragdoll.hitStun = Math.max(this.ragdoll.hitStun, Math.min(0.75, relV * 0.065));
+                  }
+                  this.camShakeTrauma = Math.min(0.45, this.camShakeTrauma + relV * 0.022);
+                }
+              }
             }
-            b.vel.addScaledVector(_v1, -relV * 0.6);
+            b.vel.addScaledVector(_v1, -relV * 0.68);
             this.audio.playImpact(Math.min(2.0, relV * 0.25));
           }
         }
@@ -1790,6 +2626,7 @@ export class SimulationEngine {
   private pushTelemetry(force: boolean): void {
     if (!this.onTelemetry && !force) return;
     const speed = Math.hypot(this.ragdoll.pelvis.vel.x, this.ragdoll.pelvis.vel.z);
+    const adaptiveProbe = this.gait.adaptiveProbe;
     this.onTelemetry?.({
       state: this.latestState,
       speed,
@@ -1800,8 +2637,25 @@ export class SimulationEngine {
       sweeperEnabled: this.params.sweeperEnabled,
       crouchActive: this.gait.crawl.crouchRequested,
       carriedMassKg: this.carriedCrate?.massKg,
+      pullingMassKg: this.pullCrate?.massKg,
       nearbyCrateMassKg: this.nearbyCrate?.massKg,
+      nearbyCrateCanCarry: this.nearbyCrate
+        ? !this.nearbyCrate.pushPullOnly && this.nearbyCrate.half <= 0.35
+        : undefined,
       jumpBlocked: !!(this.carriedCrate && this.carriedCrate.massKg >= 24),
+      canSit: this.canSit(),
+      isSitting: this.isSitting(),
+      ledgeHangActive: this.gait.ledgeHang.active,
+      adaptiveInfo: adaptiveProbe.found
+        ? {
+            landmarkLabel: adaptiveProbe.decision.landmarkLabel,
+            actionLabel: adaptiveProbe.decision.actionLabel,
+            obstacleHeight: adaptiveProbe.decision.obstacleHeight,
+            obstacleDepth: adaptiveProbe.decision.obstacleDepth,
+            hasLandingSpace: adaptiveProbe.decision.hasLandingSpace,
+            reachable: adaptiveProbe.decision.reachable,
+          }
+        : undefined,
     });
   }
 

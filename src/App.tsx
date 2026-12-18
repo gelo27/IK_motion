@@ -3,9 +3,13 @@ import { ControlDock } from './components/ControlDock';
 import { TopHud } from './components/TopHud';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { SimulationEngine } from './engine/SimulationEngine';
+import { loadSavedParams, saveParams } from './engine/presets';
 import type { HudTelemetry, SimulationParams, TeleportId } from './engine/types';
 
 const INITIAL_PARAMS: SimulationParams = {
+  characterHeight: 1.8,
+  legRatio: 1,
+  armRatio: 1,
   walkSpeed: 3.4,
   stepHeight: 0.22,
   stiffness: 1.0,
@@ -23,7 +27,8 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<SimulationEngine | null>(null);
 
-  const [params, setParams] = useState<SimulationParams>(INITIAL_PARAMS);
+  const [params, setParams] = useState<SimulationParams>(() => loadSavedParams(INITIAL_PARAMS));
+  const initialStartupParamsRef = useRef<SimulationParams>(params);
   const [telemetry, setTelemetry] = useState<HudTelemetry>({
     state: 'idle',
     speed: 0,
@@ -42,7 +47,7 @@ export default function App() {
     const container = mountRef.current;
     if (!container) return;
 
-    const engine = new SimulationEngine(container, INITIAL_PARAMS, (data) => {
+    const engine = new SimulationEngine(container, initialStartupParamsRef.current, (data) => {
       setTelemetry(data);
     });
     engineRef.current = engine;
@@ -57,6 +62,7 @@ export default function App() {
     setParams((prev) => {
       const merged = { ...prev, ...next };
       engineRef.current?.updateParams(next);
+      saveParams(merged);
       return merged;
     });
   }, []);
@@ -81,6 +87,14 @@ export default function App() {
     engineRef.current?.toggleCarryCrate();
   }, []);
 
+  const handleTogglePull = useCallback(() => {
+    engineRef.current?.togglePullCrate();
+  }, []);
+
+  const handleToggleSit = useCallback(() => {
+    engineRef.current?.toggleSit();
+  }, []);
+
   const handleToggleRagdoll = useCallback(() => {
     engineRef.current?.toggleRagdoll();
   }, []);
@@ -99,6 +113,8 @@ export default function App() {
       data-stance={telemetry.crouchActive ? 'crouch' : 'auto'}
       data-ragdoll={telemetry.ragdollActive ? 'true' : 'false'}
       data-carry={telemetry.carriedMassKg !== undefined ? String(telemetry.carriedMassKg) : 'none'}
+      data-pull={telemetry.pullingMassKg !== undefined ? String(telemetry.pullingMassKg) : 'none'}
+      data-sit={telemetry.isSitting ? 'true' : 'false'}
       className="relative w-full h-full overflow-hidden bg-[#090d16]"
     >
       <div
@@ -113,13 +129,19 @@ export default function App() {
         ragdollActive={telemetry.ragdollActive}
         crouchActive={telemetry.crouchActive ?? false}
         carriedMassKg={telemetry.carriedMassKg}
+        pullingMassKg={telemetry.pullingMassKg}
         nearbyCrateMassKg={telemetry.nearbyCrateMassKg}
+        nearbyCrateCanCarry={telemetry.nearbyCrateCanCarry}
+        canSit={telemetry.canSit ?? false}
+        isSitting={telemetry.isSitting ?? false}
         jumpBlocked={telemetry.jumpBlocked ?? false}
         onUpdateParams={handleUpdateParams}
         onTeleport={handleTeleport}
         onJump={handleJump}
         onToggleCrouch={handleToggleCrouch}
         onToggleCarry={handleToggleCarry}
+        onTogglePull={handleTogglePull}
+        onToggleSit={handleToggleSit}
         onToggleRagdoll={handleToggleRagdoll}
         onThrowBall={handleThrowBall}
         onResetProps={handleResetProps}

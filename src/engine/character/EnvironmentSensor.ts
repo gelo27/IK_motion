@@ -471,3 +471,310 @@ export function probeWallContacts(
 
   return out;
 }
+
+export interface BeamProbeResult {
+  onBeam: boolean;
+  centerOffset: number; // lateral offset from beam center (+ = shifted right)
+  beamWidth: number;
+  floorY: number;
+}
+
+export interface DuckUnderProbeResult {
+  shouldDuck: boolean;
+  clearance: number;
+}
+
+export interface WallLeanProbeResult {
+  found: boolean;
+  wallPoint: THREE.Vector3;
+  wallNormal: THREE.Vector3;
+  dist: number;
+  side: -1 | 0 | 1; // -1 left, 0 back, 1 right
+}
+
+export interface SeatProbeResult {
+  found: boolean;
+  seatPoint: THREE.Vector3;
+  seatNormal: THREE.Vector3; // outward forward direction when seated
+  seatY: number;
+  floorY: number;
+  dist: number;
+}
+
+const _sideRayDir = new THREE.Vector3();
+const _upRayDir = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Probes airborne character vicinity for a horizontal ledge lip within overhead arm reach
+ * so falling or jumping characters can catch and hang onto a ledge (`ledge_catch` -> `ledge_hang`).
+ */
+export function probeLedgeCatch(
+  world: CollisionWorld,
+  pelvisPos: THREE.Vector3,
+  chestPos: THREE.Vector3,
+  fwd: THREE.Vector3,
+  moveDir: THREE.Vector3,
+  standingHeight: number,
+  armReach: number,
+  out: LedgeProbeResult
+): LedgeProbeResult {
+  out.found = false;
+  const scale = standingHeight / 1.8;
+  const dirX = moveDir.lengthSq() > 0.05 ? moveDir.x : fwd.x;
+  const dirZ = moveDir.lengthSq() > 0.05 ? moveDir.z : fwd.z;
+  const dLen = Math.hypot(dirX, dirZ);
+  if (dLen < 1e-4) return out;
+  _rayDir.set(dirX / dLen, 0, dirZ / dLen);
+
+  // Probe wall face between pelvis and overhead reach
+  const minProbeY = pelvisPos.y - 0.15 * scale;
+  const maxProbeY = chestPos.y + armReach * 1.05;
+  let wallHit = false;
+  let wallDist = 0.72 * scale;
+  let wallX = 0;
+  let wallZ = 0;
+  let normX = 0;
+  let normZ = 1;
+
+  for (let y = minProbeY; y <= maxProbeY; y += 0.22 * scale) {
+    _rayOrigin.set(pelvisPos.x, y, pelvisPos.z);
+    if (world.raycast(_rayOrigin, _rayDir, wallDist, _hit)) {
+      if (Math.abs(_hit.normal.y) < 0.35 && _hit.collider.surfaceType !== 'ramp') {
+        wallDist = _hit.dist;
+        wallX = _hit.point.x;
+        wallZ = _hit.point.z;
+        normX = _hit.normal.x;
+        normZ = _hit.normal.z;
+        wallHit = true;
+      }
+    }
+  }
+  if (!wallHit) return out;
+
+  const nLen = Math.hypot(normX, normZ);
+  if (nLen < 1e-4) return out;
+  normX /= nLen;
+  normZ /= nLen;
+
+  // Probe top lip just inside the wall face
+  const sampleX = wallX - normX * 0.14 * scale;
+  const sampleZ = wallZ - normZ * 0.14 * scale;
+  _rayOrigin.set(sampleX, chestPos.y + armReach * 1.25, sampleZ);
+  if (!world.raycast(_rayOrigin, _down, armReach * 1.45 + 0.65 * scale, _topHit)) return out;
+  if (_topHit.normal.y < 0.85 || _topHit.collider.surfaceType === 'ramp') return out;
+
+  const topY = _topHit.point.y;
+  // Ledge lip must sit roughly between chest and overhead reach
+  if (topY < pelvisPos.y + 0.22 * scale || topY > chestPos.y + armReach * 1.08) return out;
+
+  // Ensure sufficient drop below lip to actually hang (not a flat floor!)
+  _rayOrigin.set(wallX + normX * 0.32 * scale, topY - 0.05 * scale, wallZ + normZ * 0.32 * scale);
+  const underHit = world.raycast(_rayOrigin, _down, 2.2 * scale, _hit);
+  const underY = underHit ? underHit.point.y : topY - 2.2 * scale;
+  if (topY - underY < 1.15 * scale) return out;
+
+  // Ensure headroom above the lip so hands can grip
+  _rayOrigin.set(sampleX, topY + 0.06, sampleZ);
+  if (world.raycast(_rayOrigin, _upRayDir, 0.72 * scale, _headHit)) return out;
+
+  out.found = true;
+  out.ledgeLip.set(wallX, topY, wallZ);
+  out.wallNormal.set(normX, 0, normZ);
+  out.topY = topY;
+  out.heightDelta = topY - underY;
+  out.dist = wallDist;
+  return out;
+}
+
+/**
+ * Detects whether the character is standing on a narrow elevated beam (drop-off on both left and right sides).
+ */
+export function probeBeamBalance(
+  world: CollisionWorld,
+  pelvisPos: THREE.Vector3,
+  right: THREE.Vector3,
+  floorY: number,
+  scale: number,
+  out: BeamProbeResult
+): BeamProbeResult {
+  out.onBeam = false;
+  out.centerOffset = 0;
+  out.beamWidth = 0;
+  out.floorY = floorY;
+  if (floorY < 0.32 * scale) return out;
+
+  const probeY = floorY + 0.25 * scale;
+  let leftEdge = -1;
+  let rightEdge = -1;
+  const maxHalf = 0.46 * scale;
+
+  for (let d = 0.08 * scale; d <= maxHalf; d += 0.07 * scale) {
+    if (leftEdge < 0) {
+      _rayOrigin.set(pelvisPos.x - right.x * d, probeY, pelvisPos.z - right.z * d);
+      const h = world.raycast(_rayOrigin, _down, 0.90 * scale, _hit);
+      if (!h || floorY - h.point.y > 0.32 * scale) leftEdge = d;
+    }
+    if (rightEdge < 0) {
+      _rayOrigin.set(pelvisPos.x + right.x * d, probeY, pelvisPos.z + right.z * d);
+      const h = world.raycast(_rayOrigin, _down, 0.90 * scale, _hit);
+      if (!h || floorY - h.point.y > 0.32 * scale) rightEdge = d;
+    }
+    if (leftEdge >= 0 && rightEdge >= 0) break;
+  }
+
+  if (leftEdge > 0 && rightEdge > 0) {
+    const width = leftEdge + rightEdge;
+    if (width <= 0.78 * scale) {
+      out.onBeam = true;
+      out.beamWidth = width;
+      // Positive centerOffset means character is shifted right relative to beam center
+      out.centerOffset = (leftEdge - rightEdge) * 0.5;
+    }
+  }
+  return out;
+}
+
+/**
+ * Detects low overhead beams/lintels ahead while walking so the character automatically ducks (`duck_under`)
+ * when clearance is between crouch floor and standing head height.
+ */
+export function probeDuckUnder(
+  world: CollisionWorld,
+  pelvisPos: THREE.Vector3,
+  moveDir: THREE.Vector3,
+  floorY: number,
+  standingHeight: number,
+  pelvisHeight: number,
+  out: DuckUnderProbeResult
+): DuckUnderProbeResult {
+  out.shouldDuck = false;
+  out.clearance = Infinity;
+  if (floorY < -9 || moveDir.lengthSq() < 0.05) return out;
+
+  const scale = standingHeight / 1.8;
+  const dLen = Math.hypot(moveDir.x, moveDir.z);
+  if (dLen < 1e-4) return out;
+  const dx = moveDir.x / dLen;
+  const dz = moveDir.z / dLen;
+
+  let minClear = Infinity;
+  for (let dist = 0.0; dist <= 0.85 * scale; dist += 0.22 * scale) {
+    _rayOrigin.set(pelvisPos.x + dx * dist, floorY + 0.20 * scale, pelvisPos.z + dz * dist);
+    const hit = world.raycast(_rayOrigin, _upRayDir, standingHeight + 0.15 * scale, _headHit);
+    if (hit && hit.normal.y < -0.45) {
+      const clear = hit.point.y - floorY;
+      if (clear < minClear) minClear = clear;
+    }
+  }
+
+  // Duck under applies when clearance is lower than standing head height yet still walkable while bent (above pelvis)
+  if (minClear < standingHeight - 0.04 * scale && minClear >= pelvisHeight * 0.98) {
+    out.shouldDuck = true;
+    out.clearance = minClear;
+  }
+  return out;
+}
+
+/**
+ * Probes behind and laterally from an idle character for a tall vertical wall to lean against (`wall_lean`).
+ */
+export function probeWallLean(
+  world: CollisionWorld,
+  chestPos: THREE.Vector3,
+  fwd: THREE.Vector3,
+  right: THREE.Vector3,
+  floorY: number,
+  scale: number,
+  out: WallLeanProbeResult
+): WallLeanProbeResult {
+  out.found = false;
+  out.dist = 99;
+  out.side = 0;
+
+  const dirs: Array<[number, number, -1 | 0 | 1]> = [
+    [-fwd.x, -fwd.z, 0],
+    [-right.x, -right.z, -1],
+    [right.x, right.z, 1],
+  ];
+
+  const maxDist = 0.56 * scale;
+  for (const [dx, dz, side] of dirs) {
+    _rayOrigin.set(chestPos.x, chestPos.y - 0.04 * scale, chestPos.z);
+    _sideRayDir.set(dx, 0, dz).normalize();
+    if (world.raycast(_rayOrigin, _sideRayDir, maxDist, _hit)) {
+      if (Math.abs(_hit.normal.y) < 0.28 && _hit.collider.surfaceType !== 'ramp') {
+        const wallTop = _hit.collider.aabbMax.y - floorY;
+        if (wallTop >= 1.25 * scale && _hit.dist < out.dist) {
+          out.found = true;
+          out.wallPoint.copy(_hit.point);
+          out.wallNormal.copy(_hit.normal);
+          out.dist = _hit.dist;
+          out.side = side;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Probes near the character (behind, forward, or beside) for a flat seatable surface
+ * between 0.26m and 0.68m above the floor (`sit` / `stand_up`).
+ */
+export function probeSeatableSurface(
+  world: CollisionWorld,
+  pelvisPos: THREE.Vector3,
+  fwd: THREE.Vector3,
+  right: THREE.Vector3,
+  floorY: number,
+  scale: number,
+  out: SeatProbeResult
+): SeatProbeResult {
+  out.found = false;
+  out.dist = 99;
+  if (floorY < -9) return out;
+
+  const minSeatH = 0.26 * scale;
+  const maxSeatH = 0.68 * scale;
+
+  // Check radial ring around character (preferring behind, then sides, then front)
+  const candidates: Array<[number, number, number]> = [
+    [-fwd.x, -fwd.z, 0.42 * scale],
+    [-fwd.x, -fwd.z, 0.68 * scale],
+    [fwd.x, fwd.z, 0.55 * scale],
+    [-right.x, -right.z, 0.55 * scale],
+    [right.x, right.z, 0.55 * scale],
+  ];
+
+  for (const [dx, dz, dist] of candidates) {
+    const sx = pelvisPos.x + dx * dist;
+    const sz = pelvisPos.z + dz * dist;
+    _rayOrigin.set(sx, floorY + maxSeatH + 0.35 * scale, sz);
+    const topHit = world.raycast(_rayOrigin, _down, maxSeatH + 0.45 * scale, _topHit);
+    if (!topHit || topHit.normal.y < 0.90 || topHit.collider.surfaceType === 'ramp') continue;
+
+    const h = topHit.point.y - floorY;
+    if (h < minSeatH || h > maxSeatH) continue;
+
+    // Ensure standing/sitting headroom above the seat
+    _rayOrigin.set(sx, topHit.point.y + 0.05, sz);
+    if (world.raycast(_rayOrigin, _upRayDir, 1.05 * scale, _headHit)) continue;
+
+    // Determine outward edge direction (facing away from seat center toward character's floor)
+    const dirToCharX = pelvisPos.x - sx;
+    const dirToCharZ = pelvisPos.z - sz;
+    const len = Math.hypot(dirToCharX, dirToCharZ);
+    const outX = len > 0.05 ? dirToCharX / len : fwd.x;
+    const outZ = len > 0.05 ? dirToCharZ / len : fwd.z;
+
+    out.found = true;
+    out.seatPoint.set(sx, topHit.point.y, sz);
+    out.seatNormal.set(outX, 0, outZ);
+    out.seatY = topHit.point.y;
+    out.floorY = floorY;
+    out.dist = dist;
+    return out;
+  }
+
+  return out;
+}

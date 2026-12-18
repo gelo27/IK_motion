@@ -9,17 +9,56 @@ import type { CarryLoadState, CharacterLocomotionState, RaycastHit, SimulationPa
 import { DEFAULT_ANTHROPOMETRY, type TerrainProbeResult } from './BiomechanicsConfig';
 import { LadderLocomotion, type LadderFramePose } from './LadderLocomotion';
 import type { RopeFramePose } from './RopeLocomotion';
+import { MomentumPivotController } from './MomentumPivot';
+import { StumbleRecoveryController, type StumbleFootTarget } from './StumbleRecovery';
+import { LimbReflexController } from './LimbReflexes';
+import { SurfaceTractionController } from './SurfaceTraction';
+import {
+  createEmptyAdaptiveProbe,
+  probeAdaptiveObstacle,
+  type AdaptiveProbeResult,
+} from './AdaptiveTraversal';
 import {
   createEmptyLedgeProbe,
   createEmptyWallClimbProbe,
   createEmptyWallProbe,
+  probeBeamBalance,
   probeClimbableLedge,
   probeClimbableWall,
+  probeDuckUnder,
+  probeLedgeCatch,
+  probeSeatableSurface,
   probeWallContacts,
+  probeWallLean,
+  type BeamProbeResult,
+  type DuckUnderProbeResult,
   type LedgeProbeResult,
+  type SeatProbeResult,
   type WallClimbProbeResult,
+  type WallLeanProbeResult,
   type WallProbeResult,
 } from './EnvironmentSensor';
+import {
+  beginLedgeCatch,
+  beginRoll,
+  beginSit,
+  beginStandUp,
+  beginVault,
+  createHeavyLiftState,
+  createLedgeHangState,
+  createRollState,
+  createSitState,
+  createVaultState,
+  stepLedgeHang,
+  stepRollPose,
+  stepSitPose,
+  stepVaultPose,
+  type HeavyLiftState,
+  type LedgeHangState,
+  type RollState,
+  type SitState,
+  type VaultState,
+} from './TraversalMechanics';
 
 export interface FootGaitState {
   side: -1 | 1; // -1 = left, +1 = right
@@ -130,6 +169,11 @@ export interface GaitFrameOutput {
   climbTargetPelvis: THREE.Vector3;
   climbTargetVel: THREE.Vector3;
   climbYaw: number;
+  traversalOverrideActive?: boolean;
+  traversalZeroGravity?: boolean;
+  traversalFreeFeet?: boolean;
+  traversalTargetPelvis?: THREE.Vector3;
+  traversalTargetVel?: THREE.Vector3;
   ropeActive?: boolean;
   ropeClimbActive?: boolean;
   ladderActive?: boolean;
@@ -145,6 +189,13 @@ export interface GaitFrameOutput {
   rightFootSupported: boolean;
   edgeInstability: number;
   unsupportedFallDir: THREE.Vector3;
+  stumbleShouldCollapse?: boolean;
+  braceArrestNormal?: THREE.Vector3;
+  braceArrestStrength?: number;
+  tractionFactor?: number;
+  slideGravityX?: number;
+  slideGravityZ?: number;
+  slopeSlideActive?: boolean;
   stepEvents: Array<{ side: -1 | 1; strength: number; surfaceType: string }>;
 }
 
@@ -230,6 +281,21 @@ const _prevCrawlRKnee = new THREE.Vector3();
 const _carryHandGoal = new THREE.Vector3();
 const _carryElbowGoal = new THREE.Vector3();
 const _carryCubePos = new THREE.Vector3();
+const _trvHandGoal = new THREE.Vector3();
+const _trvElbowGoal = new THREE.Vector3();
+const _trvPole = new THREE.Vector3();
+const _trvOrigin = new THREE.Vector3();
+const _trvDir = new THREE.Vector3();
+const _trvRight = new THREE.Vector3();
+const _trvHit: RaycastHit = { dist: 0, point: new THREE.Vector3(), normal: new THREE.Vector3(), collider: null as never };
+
+export interface PushPullInput {
+  mode: 'none' | 'push' | 'pull';
+  cratePos: THREE.Vector3;
+  crateHalf: number;
+  crateMassKg: number;
+  normal: THREE.Vector3; // points from crate toward character
+}
 
 export interface LandingImpactProfile {
   tier: 0 | 1 | 2 | 3;
@@ -474,6 +540,65 @@ export class GaitController {
   public readonly carryHoldPos = new THREE.Vector3();
   private carryLoadRatio = 0;
 
+  // Adaptive obstacle traversal & 15 specialized mechanics states
+  public adaptiveProbe: AdaptiveProbeResult = createEmptyAdaptiveProbe(DEFAULT_ANTHROPOMETRY);
+  public vault: VaultState = createVaultState();
+  public roll: RollState = createRollState();
+  public ledgeHang: LedgeHangState = createLedgeHangState();
+  public sit: SitState = createSitState();
+  public heavyLift: HeavyLiftState = createHeavyLiftState();
+  public heavyLiftCompleted = false;
+  public wallSlideActive = false;
+  public readonly wallSlideNormal = new THREE.Vector3(0, 0, 1);
+  public wallSlidePoint = new THREE.Vector3();
+  public beamProbe: BeamProbeResult = { onBeam: false, centerOffset: 0, beamWidth: 0, floorY: 0 };
+  public duckProbe: DuckUnderProbeResult = { shouldDuck: false, clearance: Infinity };
+  public wallLeanProbe: WallLeanProbeResult = {
+    found: false,
+    wallPoint: new THREE.Vector3(),
+    wallNormal: new THREE.Vector3(0, 0, 1),
+    dist: 99,
+    side: 0,
+  };
+  public seatProbe: SeatProbeResult = {
+    found: false,
+    seatPoint: new THREE.Vector3(),
+    seatNormal: new THREE.Vector3(0, 0, 1),
+    seatY: 0,
+    floorY: 0,
+    dist: 99,
+  };
+  public beamBlend = 0;
+  public duckBlend = 0;
+  public adaptiveDuckBlend = 0;
+  public wallLeanBlend = 0;
+  public jumpLedgeLaunchRequested = false;
+  private stepOverHold = {
+    active: false,
+    timer: 0,
+    topY: 0,
+    frontPoint: new THREE.Vector3(),
+    landingPoint: new THREE.Vector3(),
+    dir: new THREE.Vector3(0, 0, 1),
+  };
+  private pushPull: PushPullInput = {
+    mode: 'none',
+    cratePos: new THREE.Vector3(),
+    crateHalf: 0.25,
+    crateMassKg: 14,
+    normal: new THREE.Vector3(0, 0, 1),
+  };
+  public readonly momentumPivot = new MomentumPivotController();
+  public readonly stumbleRecovery = new StumbleRecoveryController();
+  public readonly limbReflexes = new LimbReflexController();
+  public readonly surfaceTraction = new SurfaceTractionController();
+  private readonly lContactRef = { active: false };
+  private readonly rContactRef = { active: false };
+  private readonly slidePitchRef = { pitch: 0, roll: 0, yaw: 0, supportGroundY: 0 };
+  private prevHorizSpeed = 0;
+  private smoothFwdAccel = 0;
+  private startMoveTimer = 0;
+
   private output: GaitFrameOutput = {
     locomotionState: 'idle',
     terrain: classifyTerrainProbe(0, 0, 0, 1, 1),
@@ -504,6 +629,11 @@ export class GaitController {
     climbTargetPelvis: new THREE.Vector3(),
     climbTargetVel: new THREE.Vector3(),
     climbYaw: 0,
+    traversalOverrideActive: false,
+    traversalZeroGravity: false,
+    traversalFreeFeet: false,
+    traversalTargetPelvis: new THREE.Vector3(),
+    traversalTargetVel: new THREE.Vector3(),
     wallPushDir: new THREE.Vector3(),
     wallPushStrength: 0,
     leftFootSupported: true,
@@ -713,7 +843,42 @@ export class GaitController {
     this.output.ropeActive = false;
     this.output.ropeClimbActive = false;
     this.output.ladderActive = false;
+    this.output.traversalOverrideActive = false;
+    this.output.traversalZeroGravity = false;
+    this.output.traversalFreeFeet = false;
     this.output.climbTargetVel.set(0, 0, 0);
+    this.vault.active = false;
+    this.vault.cooldown = 0;
+    this.roll.active = false;
+    this.roll.cooldown = 0;
+    this.ledgeHang.active = false;
+    this.ledgeHang.phase = 'none';
+    this.ledgeHang.cooldown = 0;
+    this.sit.phase = 'none';
+    this.heavyLift.active = false;
+    this.heavyLiftCompleted = false;
+    this.wallSlideActive = false;
+    this.beamBlend = 0;
+    this.duckBlend = 0;
+    this.adaptiveDuckBlend = 0;
+    this.wallLeanBlend = 0;
+    this.jumpLedgeLaunchRequested = false;
+    this.stepOverHold.active = false;
+    this.stepOverHold.timer = 0;
+    this.pushPull.mode = 'none';
+    this.adaptiveProbe.found = false;
+    this.momentumPivot.reset();
+    this.stumbleRecovery.reset();
+    this.limbReflexes.reset();
+    this.surfaceTraction.reset();
+    this.output.braceArrestStrength = 0;
+    this.output.tractionFactor = 1;
+    this.output.slideGravityX = 0;
+    this.output.slideGravityZ = 0;
+    this.output.slopeSlideActive = false;
+    this.prevHorizSpeed = 0;
+    this.smoothFwdAccel = 0;
+    this.startMoveTimer = 0;
 
     const footFloorY = (lFootPos.y + rFootPos.y) * 0.5 - this.anthropometry.footSoleOffset;
     this.left.plantedPos.copy(lFootPos);
@@ -822,6 +987,93 @@ export class GaitController {
     return this.crawl.crouchRequested;
   }
 
+  public setPushPullState(
+    mode: 'none' | 'push' | 'pull',
+    cratePos?: THREE.Vector3,
+    crateHalf = 0.25,
+    crateMassKg = 14,
+    normal?: THREE.Vector3
+  ): void {
+    this.pushPull.mode = mode;
+    if (cratePos) this.pushPull.cratePos.copy(cratePos);
+    this.pushPull.crateHalf = crateHalf;
+    this.pushPull.crateMassKg = crateMassKg;
+    if (normal) this.pushPull.normal.copy(normal);
+  }
+
+  public toggleSit(
+    world: CollisionWorld,
+    pelvisPos: THREE.Vector3,
+    fwd: THREE.Vector3,
+    right: THREE.Vector3,
+    floorY: number
+  ): boolean {
+    if (this.sit.phase === 'seated' || this.sit.phase === 'sitting_down') {
+      beginStandUp(this.sit, pelvisPos);
+      return false;
+    }
+    if (this.sit.phase === 'standing_up') return false;
+    const scale = this.anthropometry.footSoleOffset / 0.08;
+    const probe = probeSeatableSurface(world, pelvisPos, fwd, right, floorY, scale, this.seatProbe);
+    if (!probe.found) return false;
+    beginSit(this.sit, pelvisPos, probe.seatPoint, probe.seatNormal, probe.seatY, probe.floorY, this.anthropometry);
+    this.crawl.crouchRequested = false;
+    this.wallSlideActive = false;
+    return true;
+  }
+
+  public startHeavyLift(
+    cratePos: THREE.Vector3,
+    crateMassKg: number,
+    crateHalf: number,
+    pelvisPos: THREE.Vector3
+  ): void {
+    const hl = this.heavyLift;
+    hl.active = true;
+    hl.progress = 0;
+    hl.duration = THREE.MathUtils.clamp(0.42 + (crateMassKg / 30) * 0.20, 0.42, 0.62);
+    hl.crateMassKg = crateMassKg;
+    hl.crateHalf = crateHalf;
+    hl.cratePos.copy(cratePos);
+    hl.targetPelvisPos.copy(pelvisPos);
+    const dx = cratePos.x - pelvisPos.x;
+    const dz = cratePos.z - pelvisPos.z;
+    hl.targetYaw = Math.hypot(dx, dz) > 0.05 ? Math.atan2(dx, dz) : 0;
+    this.heavyLiftCompleted = false;
+  }
+
+  public startRoll(
+    pelvisPos: THREE.Vector3,
+    rollDir: THREE.Vector3,
+    floorY: number,
+    impactSpeed: number,
+    horizSpeed: number
+  ): void {
+    beginRoll(this.roll, pelvisPos, rollDir, floorY, impactSpeed, horizSpeed, this.anthropometry);
+    this.mantle.active = false;
+    this.wallClimb.active = false;
+    this.vault.active = false;
+    this.ledgeHang.active = false;
+    this.sit.phase = 'none';
+    this.heavyLift.active = false;
+    this.stepOverHold.active = false;
+    this.crawl.crouchRequested = false;
+    this.duckBlend = 0;
+    this.adaptiveDuckBlend = 0;
+    this.wallSlideActive = false;
+    this.prevTargetPelvisY = this.roll.targetPelvisPos.y;
+    this.smoothFloorY = floorY;
+  }
+
+  public releaseLedgeHang(cooldown = 0.45): void {
+    this.ledgeHang.active = false;
+    this.ledgeHang.phase = 'none';
+    this.ledgeHang.cooldown = Math.max(this.ledgeHang.cooldown, cooldown);
+    this.output.traversalOverrideActive = false;
+    this.output.traversalZeroGravity = false;
+    this.output.traversalFreeFeet = false;
+  }
+
   public updateCeiling(
     world: CollisionWorld,
     pelvis: THREE.Vector3,
@@ -918,7 +1170,8 @@ export class GaitController {
     if (this.crouchPhase < 0.002 && targetCrouchPhase === 0) {
       this.crouchPhase = 0;
     }
-    this.crouchDepth = this.crouchPhase * (carrying ? 0.42 : 0.60) * scale;
+    const adaptiveDepthT = Math.max(this.adaptiveDuckBlend, classification.crouchDepth > 0 ? (classification.crouchDepth / Math.max(1e-4, scale) - 0.22) / 0.28 : 0);
+    this.crouchDepth = this.crouchPhase * (carrying ? 0.22 : THREE.MathUtils.lerp(0.22, 0.50, THREE.MathUtils.clamp(adaptiveDepthT, 0, 1))) * scale;
     this.crawl.updateBlends(effectiveStance, dt);
   }
 
@@ -1147,6 +1400,9 @@ export class GaitController {
     this.output.ropeActive = false;
     this.output.ropeClimbActive = false;
     this.output.ladderActive = false;
+    this.output.traversalOverrideActive = false;
+    this.output.traversalZeroGravity = false;
+    this.output.traversalFreeFeet = false;
     this.output.crawlBlend = 0;
     this.output.kneelBlend = 0;
     this.output.proneBlend = 0;
@@ -1162,22 +1418,43 @@ export class GaitController {
     this.output.rightFootSupported = true;
     this.output.edgeInstability = 0;
     this.output.unsupportedFallDir.set(0, 0, 0);
+    this.output.stumbleShouldCollapse = false;
+    this.wallSlideActive = false;
+    this.jumpLedgeLaunchRequested = false;
 
     const isCarrying = !!(carry?.active && !ragdollMode);
     const loadRatio = isCarrying ? THREE.MathUtils.clamp(carry!.loadRatio, 0.1, 1.3) : 0;
     this.carryBlend = dampValue(this.carryBlend, isCarrying ? 1 : 0, 12, dt);
     this.carryLoadRatio = isCarrying ? loadRatio : dampValue(this.carryLoadRatio, 0, 10, dt);
 
-    if (this.mantle.cooldown > 0) {
-      this.mantle.cooldown = Math.max(0, this.mantle.cooldown - dt);
-    }
-    if (this.wallClimb.cooldown > 0) {
-      this.wallClimb.cooldown = Math.max(0, this.wallClimb.cooldown - dt);
-    }
+    if (this.mantle.cooldown > 0) this.mantle.cooldown = Math.max(0, this.mantle.cooldown - dt);
+    if (this.wallClimb.cooldown > 0) this.wallClimb.cooldown = Math.max(0, this.wallClimb.cooldown - dt);
+    if (this.vault.cooldown > 0) this.vault.cooldown = Math.max(0, this.vault.cooldown - dt);
+    if (this.roll.cooldown > 0) this.roll.cooldown = Math.max(0, this.roll.cooldown - dt);
+    if (this.ledgeHang.cooldown > 0) this.ledgeHang.cooldown = Math.max(0, this.ledgeHang.cooldown - dt);
 
     const narrow = this.narrowPassage.active && grounded && !ragdollMode && !isCarrying;
     this.narrowBlend = dampValue(this.narrowBlend, narrow ? 1 : 0, 12, dt);
     const horizSpeed = Math.hypot(pelvisVel.x, pelvisVel.z);
+    const rawFwdAccel = THREE.MathUtils.clamp((horizSpeed - this.prevHorizSpeed) / Math.max(1e-4, dt), -18, 18);
+    this.smoothFwdAccel = dampValue(this.smoothFwdAccel, rawFwdAccel, 10, dt);
+    this.prevHorizSpeed = horizSpeed;
+    if (
+      grounded &&
+      !ragdollMode &&
+      !isCarrying &&
+      !this.crawl.crouchRequested &&
+      !this.crawl.isCrawling &&
+      this.crouchPhase <= 0.05 &&
+      moveMag > 0.25 &&
+      horizSpeed < 1.15 &&
+      this.smoothFwdAccel > 2.0
+    ) {
+      this.startMoveTimer = 0.22;
+    } else if (this.startMoveTimer > 0) {
+      this.startMoveTimer = Math.max(0, this.startMoveTimer - dt);
+    }
+
     if (horizSpeed > 0.14) {
       _moveNorm.set(pelvisVel.x / horizSpeed, 0, pelvisVel.z / horizSpeed);
     } else if (moveMag > 0.08) {
@@ -1189,11 +1466,51 @@ export class GaitController {
     const terrain = this.probeTerrain(world, pelvisPos, _moveNorm, moveMag > 0.08 || horizSpeed > 0.22);
     this.output.terrain = terrain;
     this.updateCeiling(world, pelvisPos, terrain.centerY, _moveNorm, horizSpeed, dt, grounded, airTime, ragdollMode, fwd, isCarrying);
-    if (grounded && !ragdollMode && !narrow && !this.mantle.active && !this.wallClimb.active && !this.crawl.isCrawling && moveMag > 0.08) {
-      this.obstacles.classify(world, pelvisPos, moveDir, terrain.centerY, this.anthropometry);
-    } else {
-      this.obstacles.action = 'none';
+
+    const charHScale = this.anthropometry.footSoleOffset / 0.08;
+    const standingHeight = this.anthropometry.standingPelvisHeight + this.anthropometry.spineLen + this.anthropometry.neckLen + 0.218;
+    const armReach = this.anthropometry.upperArmLen + this.anthropometry.forearmLen;
+
+    // Cancel special states cleanly on ragdoll or heavy hitstun
+    if (ragdollMode || hitStun > 0.35) {
+      this.vault.active = false;
+      this.roll.active = false;
+      this.ledgeHang.active = false;
+      this.ledgeHang.phase = 'none';
+      this.sit.phase = 'none';
+      this.heavyLift.active = false;
+      this.stepOverHold.active = false;
     }
+
+    // Active sit / stand_up sequence
+    if (this.sit.phase !== 'none') {
+      const sitOut = this.updateSitFrame(dt, lHip, rHip, lShoulder, rShoulder, terrain);
+      if (sitOut) return sitOut;
+    }
+
+    // Active heavy_lift squat-to-cradle sequence
+    if (this.heavyLift.active) {
+      return this.updateHeavyLiftFrame(dt, pelvisPos, lHip, rHip, lShoulder, rShoulder, fwd, right, terrain);
+    }
+
+    // Active parkour vault sequence
+    if (this.vault.active) {
+      return this.updateVaultFrame(dt, lHip, rHip, lShoulder, rShoulder, terrain);
+    }
+
+    // Active landing shoulder-roll sequence (exponential force dissipation from high drops)
+    if (this.roll.active) {
+      return this.updateRollFrame(dt, world, lHip, rHip, lShoulder, rShoulder, terrain);
+    }
+
+    // Active ledge hang / catch / shimmy / drop sequence
+    if (this.ledgeHang.active) {
+      const lhVert = climbVertInput !== undefined ? climbVertInput : moveDir.dot(fwd) * moveMag;
+      const lhLat = climbLatInput !== undefined ? climbLatInput : moveDir.dot(right) * moveMag;
+      const lhOut = this.updateLedgeHangFrame(dt, world, pelvisPos, lHip, rHip, lShoulder, rShoulder, fwd, right, lhVert, lhLat, terrain);
+      if (lhOut) return lhOut;
+    }
+
     this.smoothSlopeGrade = dampValue(this.smoothSlopeGrade, terrain.slopeGrade, 10, dt);
 
     if (!this.floorYInitialized) {
@@ -1208,6 +1525,161 @@ export class GaitController {
     }
     if ((ragdollMode || isCarrying || hitStun > 0.22) && this.wallClimb.active) {
       this.cancelWallClimb(0.6);
+    }
+
+    // Probe seatable bench availability nearby when idle/walking upright
+    if (grounded && !ragdollMode && !isCarrying && !this.crawl.isCrawling && !this.mantle.active && !this.wallClimb.active) {
+      probeSeatableSurface(world, pelvisPos, fwd, right, Math.max(-2, terrain.centerY), charHScale, this.seatProbe);
+    } else {
+      this.seatProbe.found = false;
+    }
+
+    // Probe Adaptive Obstacle Solver FIRST so step_over/vault/high_step resolve conflicts before ObstacleLocomotion
+    if (
+      grounded &&
+      !ragdollMode &&
+      !isCarrying &&
+      !narrow &&
+      !this.mantle.active &&
+      !this.wallClimb.active &&
+      !this.crawl.isCrawling &&
+      this.crouchDepth < 0.08 &&
+      hitStun <= 0.05 &&
+      moveMag > 0.12 &&
+      getUpBlend > 0.9 &&
+      !terrain.isStairAscent &&
+      !terrain.isStairDescent
+    ) {
+      probeAdaptiveObstacle(world, pelvisPos, moveDir, Math.max(-2, terrain.centerY), horizSpeed, this.anthropometry, this.adaptiveProbe);
+    } else {
+      this.adaptiveProbe.found = false;
+    }
+
+    if (grounded && !ragdollMode && !narrow && !this.mantle.active && !this.wallClimb.active && !this.crawl.isCrawling && moveMag > 0.08) {
+      this.obstacles.classify(world, pelvisPos, moveDir, terrain.centerY, this.anthropometry);
+    } else {
+      this.obstacles.action = 'none';
+    }
+
+    // Reconcile conflict: if AdaptiveTraversal handles the obstacle, never let ObstacleLocomotion hard-block speed
+    if (this.adaptiveProbe.found && this.adaptiveProbe.decision.reachable && this.adaptiveProbe.decision.action !== 'blocked' && this.obstacles.action === 'blocked') {
+      this.obstacles.action = 'none';
+    }
+
+    // Latch step_over until BOTH leading and trailing feet have stepped clear past the obstacle front lip
+    if (!grounded || ragdollMode || isCarrying || narrow || this.crawl.isCrawling || this.mantle.active || this.wallClimb.active) {
+      this.stepOverHold.active = false;
+    } else if (
+      this.adaptiveProbe.found &&
+      this.adaptiveProbe.decision.action === 'step_over' &&
+      this.adaptiveProbe.decision.hasLandingSpace &&
+      this.adaptiveProbe.dist < 0.88 * charHScale
+    ) {
+      this.stepOverHold.active = true;
+      this.stepOverHold.timer = 0;
+      this.stepOverHold.topY = this.adaptiveProbe.topY;
+      this.stepOverHold.frontPoint.copy(this.adaptiveProbe.lipPoint);
+      this.stepOverHold.landingPoint.copy(this.adaptiveProbe.landingPoint);
+      this.stepOverHold.dir.set(moveDir.x, 0, moveDir.z);
+      if (this.stepOverHold.dir.lengthSq() > 1e-4) this.stepOverHold.dir.normalize();
+      else this.stepOverHold.dir.copy(fwd);
+    } else if (this.obstacles.action === 'step-over' && !this.stepOverHold.active) {
+      this.stepOverHold.active = true;
+      this.stepOverHold.timer = 0;
+      this.stepOverHold.topY = terrain.centerY + this.obstacles.height;
+      this.stepOverHold.frontPoint.copy(pelvisPos).addScaledVector(_moveNorm, 0.25 * charHScale);
+      this.stepOverHold.landingPoint.copy(this.obstacles.obstacleEnd);
+      this.stepOverHold.dir.copy(_moveNorm);
+    }
+
+    if (this.stepOverHold.active) {
+      this.stepOverHold.timer += dt;
+      const frontProj = this.stepOverHold.frontPoint.dot(this.stepOverHold.dir);
+      const lPassed = this.left.plantedPos.dot(this.stepOverHold.dir) > frontProj + 0.05 * charHScale;
+      const rPassed = this.right.plantedPos.dot(this.stepOverHold.dir) > frontProj + 0.05 * charHScale;
+      const bothFeetClear = lPassed && rPassed && !this.left.isSwing && !this.right.isSwing;
+      const stoppedBefore = moveMag < 0.05 && !this.left.isSwing && !this.right.isSwing;
+      if (bothFeetClear || stoppedBefore || this.stepOverHold.timer >= 0.78) {
+        this.stepOverHold.active = false;
+      } else {
+        this.obstacles.action = 'step-over';
+        this.obstacles.height = Math.max(0.20, this.stepOverHold.topY - terrain.centerY);
+        this.obstacles.obstacleEnd.copy(this.stepOverHold.landingPoint);
+      }
+    }
+
+    // Trigger adaptive Vault or Jump-Ledge-Catch when appropriate
+    if (
+      this.adaptiveProbe.found &&
+      this.adaptiveProbe.dist < 0.72 * charHScale &&
+      this.vault.cooldown <= 0 &&
+      !this.mantle.active &&
+      !this.wallClimb.active
+    ) {
+      const dec = this.adaptiveProbe.decision;
+      if (dec.action === 'vault' && dec.hasLandingSpace) {
+        beginVault(
+          this.vault,
+          pelvisPos,
+          this.adaptiveProbe.lipPoint,
+          this.adaptiveProbe.wallNormal,
+          this.adaptiveProbe.topY,
+          this.adaptiveProbe.landingPoint,
+          horizSpeed,
+          this.anthropometry
+        );
+        return this.updateVaultFrame(dt, lHip, rHip, lShoulder, rShoulder, terrain);
+      } else if (dec.action === 'jump_ledge_catch' && dec.reachable && this.ledgeHang.cooldown <= 0 && horizSpeed > 1.35 * charHScale) {
+        this.jumpLedgeLaunchRequested = true;
+      }
+    }
+
+    // Controlled Ledge Drop when crouched and walking off an elevated drop-off
+    if (
+      grounded &&
+      !ragdollMode &&
+      !isCarrying &&
+      this.crawl.crouchRequested &&
+      !this.crawl.isCrawling &&
+      this.ledgeHang.cooldown <= 0 &&
+      moveMag > 0.16 &&
+      terrain.centerY > 0.85 * charHScale
+    ) {
+      _trvOrigin.set(pelvisPos.x + moveDir.x * 0.45 * charHScale, terrain.centerY + 0.35, pelvisPos.z + moveDir.z * 0.45 * charHScale);
+      const aheadFloor = world.raycast(_trvOrigin, _rayDown, 2.4 * charHScale, _trvHit);
+      const dropDepth = aheadFloor ? terrain.centerY - aheadFloor.point.y : 2.4 * charHScale;
+      if (dropDepth >= 0.92 * charHScale) {
+        _trvOrigin.set(pelvisPos.x + moveDir.x * 0.55 * charHScale, terrain.centerY - 0.14 * charHScale, pelvisPos.z + moveDir.z * 0.55 * charHScale);
+        _trvDir.set(-moveDir.x, 0, -moveDir.z).normalize();
+        const lipFace = world.raycast(_trvOrigin, _trvDir, 0.72 * charHScale, _trvHit);
+        if (lipFace && Math.abs(lipFace.normal.y) < 0.35) {
+          beginLedgeCatch(this.ledgeHang, lipFace.point, lipFace.normal, terrain.centerY, pelvisPos, this.anthropometry, 'drop');
+          const lhOut = this.updateLedgeHangFrame(dt, world, pelvisPos, lHip, rHip, lShoulder, rShoulder, fwd, right, 0, 0, terrain);
+          if (lhOut) return lhOut;
+        }
+      }
+    }
+
+    // Airborne Ledge Catch (`ledge_catch` -> `ledge_hang`)
+    if (
+      !grounded &&
+      !ragdollMode &&
+      !isCarrying &&
+      !this.mantle.active &&
+      !this.wallClimb.active &&
+      !this.vault.active &&
+      !this.ledgeHang.active &&
+      this.ledgeHang.cooldown <= 0 &&
+      hitStun <= 0.15 &&
+      pelvisVel.y < 3.4
+    ) {
+      _chestEst.copy(pelvisPos).add(this.output.chestOffset);
+      const catchProbe = probeLedgeCatch(world, pelvisPos, _chestEst, fwd, moveDir, standingHeight, armReach, _climbLedgeProbe);
+      if (catchProbe.found && catchProbe.dist < 0.72 * charHScale && (pelvisVel.y < 1.1 || moveMag > 0.15)) {
+        beginLedgeCatch(this.ledgeHang, catchProbe.ledgeLip, catchProbe.wallNormal, catchProbe.topY, pelvisPos, this.anthropometry, 'catch');
+        const lhOut = this.updateLedgeHangFrame(dt, world, pelvisPos, lHip, rHip, lShoulder, rShoulder, fwd, right, 0, 0, terrain);
+        if (lhOut) return lhOut;
+      }
     }
 
     this.ledgeProbe.found = false;
@@ -1225,7 +1697,12 @@ export class GaitController {
       moveMag > 0.18 &&
       getUpBlend > 0.9 &&
       !terrain.isStairAscent &&
-      !terrain.isStairDescent
+      !terrain.isStairDescent &&
+      !this.stepOverHold.active &&
+      !(this.adaptiveProbe.found &&
+        (this.adaptiveProbe.decision.action === 'jump_ledge_catch' ||
+          this.adaptiveProbe.decision.action === 'step_over' ||
+          this.adaptiveProbe.decision.action === 'high_step'))
     ) {
       const refFloorY = grounded
         ? Math.max(-2, terrain.centerY)
@@ -1234,7 +1711,7 @@ export class GaitController {
       const maxLedgeH = p.standingPelvisHeight + p.spineLen * 0.88;
       const standingH = p.standingPelvisHeight + p.spineLen + p.neckLen + 0.16;
 
-      if (this.mantle.cooldown <= 0) {
+      if (this.mantle.cooldown <= 0 && (grounded || pelvisVel.y >= -1.15)) {
         probeClimbableLedge(world, pelvisPos, moveDir, refFloorY, this.ledgeProbe, p.standingPelvisHeight, maxLedgeH, standingH);
         if (this.ledgeProbe.found && this.ledgeProbe.dist < 0.58) {
           this.wallClimb.engageTimer = 0;
@@ -1245,9 +1722,9 @@ export class GaitController {
       if (!this.mantle.active && this.wallClimb.cooldown <= 0) {
         probeClimbableWall(world, pelvisPos, moveDir, refFloorY, this.wallClimbProbe, maxLedgeH, 5.5, standingH);
         if (this.wallClimbProbe.found && this.wallClimbProbe.dist < 0.64) {
-          if (!grounded && pelvisVel.y > -4.5) {
+          if (!grounded && pelvisVel.y >= -1.15) {
             this.startWallClimb(world, pelvisPos, refFloorY, this.wallClimbProbe);
-          } else {
+          } else if (grounded) {
             this.wallClimb.engageTimer += dt;
             if (this.wallClimb.engageTimer >= 0.12) {
               this.startWallClimb(world, pelvisPos, refFloorY, this.wallClimbProbe);
@@ -1286,6 +1763,69 @@ export class GaitController {
     if (this.mantle.active) {
       return this.updateMantleFrame(dt, pelvisPos, lHip, rHip, lShoulder, rShoulder, fwd, right, terrain);
     }
+
+    // Airborne Wall Slide detection (`wall_slide`) when descending along a tall vertical wall
+    if (
+      !grounded &&
+      !ragdollMode &&
+      !isCarrying &&
+      airTime > 0.10 &&
+      pelvisVel.y < -1.15 &&
+      pelvisPos.y - terrain.centerY > 1.05 * charHScale
+    ) {
+      _trvOrigin.set(pelvisPos.x, pelvisPos.y + 0.35 * charHScale, pelvisPos.z);
+      _trvDir.copy(moveMag > 0.12 ? moveDir : fwd);
+      if (world.raycast(_trvOrigin, _trvDir, 0.64 * charHScale, _trvHit)) {
+        if (Math.abs(_trvHit.normal.y) < 0.25 && _trvHit.collider.surfaceType !== 'ramp' && _trvHit.collider.aabbMax.y - terrain.centerY >= 1.45 * charHScale) {
+          this.wallSlideActive = true;
+          this.wallSlideNormal.set(_trvHit.normal.x, 0, _trvHit.normal.z).normalize();
+          this.wallSlidePoint.copy(_trvHit.point);
+        }
+      }
+    }
+
+    // Probe narrow beam balance, automatic duck-under, and idle wall-lean
+    if (grounded && !ragdollMode && !isCarrying && !narrow && !this.crawl.isCrawling && this.crouchDepth < 0.08 && !terrain.isStairAscent && !terrain.isStairDescent) {
+      probeBeamBalance(world, pelvisPos, right, Math.max(-2, terrain.centerY), charHScale, this.beamProbe);
+    } else {
+      this.beamProbe.onBeam = false;
+    }
+    this.beamBlend = dampValue(this.beamBlend, this.beamProbe.onBeam ? 1 : 0, 10, dt);
+
+    const underDuckCeiling = Number.isFinite(this.ceilingClearance) && this.ceilingClearance < standingHeight - 0.04 * charHScale;
+    const effectiveCrouch = this.crawl.crouchRequested || (this.crawl.wasUnderCeiling && underDuckCeiling);
+    if (grounded && !ragdollMode && !isCarrying && !narrow && !this.crawl.isCrawling && effectiveCrouch && moveMag > 0.08) {
+      probeDuckUnder(world, pelvisPos, _moveNorm, Math.max(-2, terrain.centerY), standingHeight, this.anthropometry.standingPelvisHeight, this.duckProbe);
+    } else {
+      this.duckProbe.shouldDuck = false;
+      this.duckProbe.clearance = Infinity;
+    }
+    const duckWanted =
+      effectiveCrouch &&
+      this.duckProbe.shouldDuck &&
+      this.duckProbe.clearance < standingHeight - 0.14 * charHScale;
+    this.duckBlend = dampValue(this.duckBlend, duckWanted ? 1 : 0, 12, dt);
+
+    const minCrouchClear = Math.min(
+      this.ceilingClearance,
+      duckWanted ? this.duckProbe.clearance : Infinity
+    );
+    const adaptiveClearTarget =
+      effectiveCrouch && this.crouchPhase > 0.05 && Number.isFinite(minCrouchClear)
+        ? THREE.MathUtils.clamp((1.68 * charHScale - minCrouchClear) / (0.44 * charHScale), 0, 1)
+        : 0;
+    const adaptiveTarget = effectiveCrouch
+      ? Math.max(this.duckBlend * 0.62, adaptiveClearTarget) * Math.min(1, this.crouchPhase * 1.4)
+      : 0;
+    this.adaptiveDuckBlend = dampValue(this.adaptiveDuckBlend, adaptiveTarget, 12, dt);
+
+    if (grounded && !ragdollMode && !isCarrying && !narrow && !this.crawl.isCrawling && this.crouchDepth < 0.08 && moveMag <= 0.06 && horizSpeed < 0.18 && this.pushPull.mode === 'none') {
+      _chestEst.copy(pelvisPos).add(this.output.chestOffset);
+      probeWallLean(world, _chestEst, fwd, right, Math.max(-2, terrain.centerY), charHScale, this.wallLeanProbe);
+    } else {
+      this.wallLeanProbe.found = false;
+    }
+    this.wallLeanBlend = dampValue(this.wallLeanBlend, this.wallLeanProbe.found ? 1 : 0, 7, dt);
 
     // Probe nearby vertical walls for hand bracing & push-off (suppressed when crawling or carrying)
     _chestEst.copy(pelvisPos).add(this.output.chestOffset);
@@ -1352,11 +1892,11 @@ export class GaitController {
     const rawRunT = THREE.MathUtils.clamp((horizSpeed / paceScale - 2.65) / 1.65, 0, 1);
     const targetRunBlend = rawRunT * rawRunT * (3 - 2 * rawRunT);
     const climbDamp = terrain.isStairAscent || terrain.isStairDescent ? 0.18 : terrain.isSlope ? 0.45 : 1.0;
-    this.runBlend = dampValue(this.runBlend, (isCarrying ? 0 : targetRunBlend) * (1 - this.narrowBlend) * climbDamp * (1 - Math.min(1, this.crouchDepth * 4)), 8, dt);
+    this.runBlend = dampValue(this.runBlend, (isCarrying ? 0 : targetRunBlend) * (1 - this.narrowBlend) * climbDamp * (1 - Math.min(1, this.crouchPhase)), 8, dt);
     this.dynRunBlend = dampValue(this.dynRunBlend, params.runStyle === 'dynamic' ? 1 : 0, 10, dt);
-    const dynRun = this.runBlend * this.dynRunBlend;
+    const dynRun = THREE.MathUtils.smoothstep(this.runBlend, 0.22, 0.96) * this.dynRunBlend;
 
-    const runStanceRatio = THREE.MathUtils.lerp(0.40, 0.29, this.dynRunBlend);
+    const runStanceRatio = THREE.MathUtils.lerp(0.40, 0.30, this.dynRunBlend);
     const baseStanceRatio = narrow ? 0.72 : turnInPlace ? 0.65 : THREE.MathUtils.lerp(0.58, runStanceRatio, this.runBlend);
     const carryStanceTarget = Math.min(0.74, 0.62 + 0.10 * this.carryLoadRatio);
     const stanceRatio = Math.max(baseStanceRatio, THREE.MathUtils.lerp(baseStanceRatio, carryStanceTarget, this.carryBlend));
@@ -1371,8 +1911,8 @@ export class GaitController {
           : 1.0;
 
     const legScale = (this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86;
-    const maxRunStride = THREE.MathUtils.lerp(0.40, 0.47, dynRun) * legScale;
-    const strideSpeedGain = THREE.MathUtils.lerp(0.10, 0.11, dynRun);
+    const maxRunStride = THREE.MathUtils.lerp(0.40, 0.55, dynRun) * legScale;
+    const strideSpeedGain = THREE.MathUtils.lerp(0.10, 0.112, dynRun);
     let strideHalf = Math.min(maxRunStride, 0.12 * legScale + horizSpeed * strideSpeedGain) * this.strideWeight * slopeStrideScale;
     strideHalf *= 1 - Math.min(0.42, this.crouchPhase * 0.42);
     strideHalf *= 1 - 0.30 * this.carryLoadRatio * this.carryBlend;
@@ -1411,10 +1951,180 @@ export class GaitController {
     const targetPelvicList = shiftWave * pelvicListAmp * this.strideWeight * (1-this.narrowBlend*0.5) + landingSide * 0.025 * landBalW;
     const targetWeightShift = -shiftWave * weightShiftAmp * this.strideWeight + landingSide * 0.065 * landBalW;
 
-    this.pelvisTwist = dampValue(this.pelvisTwist, targetPelvisTwist, 12 + 4 * dynRun, dt);
-    this.shoulderTwist = dampValue(this.shoulderTwist, targetShoulderTwist, 12 + 4 * dynRun, dt);
-    this.pelvicList = dampValue(this.pelvicList, targetPelvicList, 12 + 4 * dynRun, dt);
-    this.weightShift = dampValue(this.weightShift, targetWeightShift, 12 + 4 * dynRun, dt);
+    const piv = this.momentumPivot.frame;
+    const pivotActive = this.momentumPivot.state.active && piv.active && grounded && !ragdollMode;
+    if (pivotActive) {
+      if (piv.emitSkidStep) {
+        this.output.stepEvents.push({
+          side: this.momentumPivot.state.plantSide,
+          strength: 0.88,
+          surfaceType: terrain.centerNormalY < 0.99 ? 'wood' : 'floor',
+        });
+      }
+      if (piv.emitDriveStep) {
+        this.output.stepEvents.push({
+          side: this.momentumPivot.state.plantSide === -1 ? 1 : -1,
+          strength: 0.94,
+          surfaceType: terrain.centerNormalY < 0.99 ? 'wood' : 'floor',
+        });
+      }
+    }
+
+    const speedBankFactor = THREE.MathUtils.clamp(horizSpeed / 3.2, 0.25, 1.85);
+    const turnPelvicTilt = grounded && !isCarrying ? THREE.MathUtils.clamp(turnRate * 0.008 * speedBankFactor, -0.045, 0.045) : 0;
+
+    const tractionEligible =
+      grounded &&
+      !ragdollMode &&
+      !narrow &&
+      !this.crawl.isCrawling &&
+      this.crouchPhase <= 0.12 &&
+      this.duckBlend <= 0.12 &&
+      this.pushPull.mode === 'none' &&
+      !this.mantle.active &&
+      !this.wallClimb.active &&
+      !this.vault.active &&
+      !this.roll.active &&
+      !this.ledgeHang.active &&
+      this.sit.phase === 'none' &&
+      !this.heavyLift.active &&
+      getUpBlend > 0.9;
+    const tractionFrame = this.surfaceTraction.step(
+      dt,
+      world,
+      pelvisPos,
+      pelvisVel,
+      fwd,
+      right,
+      _moveNorm,
+      moveMag,
+      params.gravity,
+      tractionEligible,
+      charHScale
+    );
+    const slopeSlideActive = tractionEligible && tractionFrame.sliding && tractionFrame.slideBlend > 0.15 && !pivotActive;
+    this.output.tractionFactor = tractionFrame.tractionFactor;
+    this.output.slideGravityX = tractionFrame.slideGravityX;
+    this.output.slideGravityZ = tractionFrame.slideGravityZ;
+    this.output.slopeSlideActive = slopeSlideActive;
+    if (slopeSlideActive && tractionFrame.emitSkidCue) {
+      this.output.stepEvents.push({
+        side: tractionFrame.stanceSide,
+        strength: 0.42,
+        surfaceType: 'wood',
+      });
+    }
+
+    const stumbleEligible =
+      grounded &&
+      !ragdollMode &&
+      !isCarrying &&
+      !narrow &&
+      !this.crawl.isCrawling &&
+      this.crouchPhase <= 0.12 &&
+      this.duckBlend <= 0.12 &&
+      this.pushPull.mode === 'none' &&
+      !this.mantle.active &&
+      !this.wallClimb.active &&
+      !this.vault.active &&
+      !this.roll.active &&
+      !this.ledgeHang.active &&
+      this.sit.phase === 'none' &&
+      !this.heavyLift.active &&
+      !pivotActive &&
+      !slopeSlideActive &&
+      getUpBlend > 0.9;
+
+    if (
+      stumbleEligible &&
+      !this.stumbleRecovery.active &&
+      this.stumbleRecovery.cooldown <= 0 &&
+      (tractionFrame.exitedFast ||
+        tractionFrame.triggerSlipStumble ||
+        hitStun > 0.06 ||
+        stumbleTimer > 0.06 ||
+        (params.recoverySteps && moveMag <= 0.08 && Math.hypot(captureX, captureZ) > 0.27 && horizSpeed > 0.55))
+    ) {
+      const hasSlipPush = tractionFrame.exitedFast || tractionFrame.triggerSlipStumble;
+      const pushDirX = hasSlipPush
+        ? tractionFrame.slipPushX
+        : Math.abs(pelvisVel.x) + Math.abs(pelvisVel.z) > 0.25
+          ? pelvisVel.x
+          : comErrX;
+      const pushDirZ = hasSlipPush
+        ? tractionFrame.slipPushZ
+        : Math.abs(pelvisVel.x) + Math.abs(pelvisVel.z) > 0.25
+          ? pelvisVel.z
+          : comErrZ;
+      const sev = hasSlipPush
+        ? (tractionFrame.exitedFast ? 0.65 : 0.48)
+        : THREE.MathUtils.clamp(
+            Math.max(horizSpeed / 3.6, comErrDist / 0.34, hitStun * 1.35, stumbleTimer * 0.9),
+            0.35,
+            0.95
+          );
+      this.stumbleRecovery.trigger(
+        pushDirX,
+        pushDirZ,
+        sev,
+        pelvisPos,
+        this.left.targetPos,
+        this.right.targetPos,
+        world,
+        params.gravity,
+        pelvisVel,
+        right,
+        charHScale
+      );
+    }
+
+    const stumbleFrame = this.stumbleRecovery.step(
+      dt,
+      world,
+      pelvisPos,
+      pelvisVel,
+      this.left.targetPos,
+      this.right.targetPos,
+      fwd,
+      right,
+      params.gravity,
+      stumbleEligible,
+      charHScale
+    );
+    const stumbleActive = stumbleEligible && this.stumbleRecovery.active && stumbleFrame.active;
+    this.output.stumbleShouldCollapse = stumbleFrame.shouldCollapse;
+    if (stumbleActive && stumbleFrame.emitStepSide !== 0) {
+      this.output.stepEvents.push({
+        side: stumbleFrame.emitStepSide,
+        strength: stumbleFrame.emitStepStrength,
+        surfaceType: terrain.centerNormalY < 0.99 ? 'wood' : 'floor',
+      });
+    }
+
+    const desiredPelvisTwist = pivotActive
+      ? piv.pelvisTwist
+      : stumbleActive
+        ? stumbleFrame.pelvisTwist
+        : slopeSlideActive
+          ? tractionFrame.torsoTwist * 0.65
+          : targetPelvisTwist;
+    const desiredShoulderTwist = pivotActive
+      ? piv.torsoTwist
+      : stumbleActive
+        ? stumbleFrame.torsoTwist
+        : slopeSlideActive
+          ? tractionFrame.torsoTwist
+          : targetShoulderTwist;
+    const desiredPelvicList = pivotActive
+      ? piv.pelvicList
+      : stumbleActive
+        ? stumbleFrame.pelvicList
+        : targetPelvicList + turnPelvicTilt;
+
+    this.pelvisTwist = dampValue(this.pelvisTwist, desiredPelvisTwist, pivotActive || stumbleActive ? 18 : 12 + 4 * dynRun, dt);
+    this.shoulderTwist = dampValue(this.shoulderTwist, desiredShoulderTwist, pivotActive || stumbleActive ? 18 : 12 + 4 * dynRun, dt);
+    this.pelvicList = dampValue(this.pelvicList, desiredPelvicList, pivotActive || stumbleActive ? 16 : 12 + 4 * dynRun, dt);
+    this.weightShift = dampValue(this.weightShift, pivotActive || stumbleActive ? 0 : targetWeightShift, 12 + 4 * dynRun, dt);
 
     // Spring-mass flight hop on run (peaks mid-flight around c=0.30/0.80, descends before 0.0/0.5 touchdown)
     const flightWave = Math.sin((this.cycle - 0.18) * Math.PI * 4);
@@ -1645,17 +2355,33 @@ export class GaitController {
     const standingPelvisY =
       this.anthropometry.standingPelvisHeight - walkBaseDrop - runBaseDrop - climbSoft - descendSoft;
 
-    // Two-stage biomechanical crouch:
-    // Stage 1 (0.0 -> 0.50): Bend the spine forward as much as possible while keeping knees unlocked/tall.
-    // Stage 2 (0.42 -> 1.00): Bend knees + spine together to lower the pelvis.
+    // Two-stage biomechanical crouch/lean:
+    // Open C toggle: light natural back bend (~24 deg) + soft athletic knee flex (~0.11m drop).
+    // Adaptive duck_under (when C active under low overhead beams): bends deeper proportionally to clearance.
     const charScale = (this.anthropometry.standingPelvisHeight + this.anthropometry.spineLen + this.anthropometry.neckLen + 0.218) / 1.85;
     const spineCrouch = THREE.MathUtils.smoothstep(this.crouchPhase, 0.0, 0.50);
     const kneeCrouch = THREE.MathUtils.smoothstep(this.crouchPhase, 0.42, 1.0);
-    const crouchPelvisDrop = (0.025 * spineCrouch + 0.405 * kneeCrouch) * charScale;
+    const adaptiveDuck = this.adaptiveDuckBlend;
+    const crouchPelvisDrop = (0.015 * spineCrouch + 0.095 * kneeCrouch + 0.26 * adaptiveDuck) * charScale;
 
     const effectiveLandingSquash = landingTier > 0 ? landingSquash * landingCurve : landingSquash;
     const carryPelvisDrop = (0.015 + 0.055 * this.carryLoadRatio) * charScale * this.carryBlend;
-    let nextTargetPelvisY = this.smoothFloorY + standingPelvisY + strideBob - effectiveLandingSquash - crouchPelvisDrop - carryPelvisDrop - 0.035*this.narrowBlend;
+    const adaptiveStepShift =
+      this.adaptiveProbe.found && this.adaptiveProbe.decision.action === 'weight_transfer_step_up'
+        ? 0.025 * charScale
+        : 0;
+    const pushCrouchDrop =
+      this.pushPull.mode === 'push' && this.pushPull.crateHalf >= 0.40 ? 0.055 * charScale : 0;
+    let nextTargetPelvisY =
+      this.smoothFloorY +
+      standingPelvisY +
+      strideBob -
+      effectiveLandingSquash -
+      crouchPelvisDrop -
+      carryPelvisDrop -
+      pushCrouchDrop +
+      adaptiveStepShift -
+      0.035 * this.narrowBlend;
     // Limit pelvis height using the actual reach of planted, supported legs.
     // Leave flight, mantling and unsupported feet out of the constraint.
     if (grounded && params.ikFootLock && this.runBlend < 0.5 && landingTier === 0 && !terrain.isStairAscent && !(terrain.isSlope && this.smoothSlopeGrade > 0.06)) {
@@ -1672,6 +2398,11 @@ export class GaitController {
         nextTargetPelvisY = Math.min(nextTargetPelvisY, Math.max(limit, this.smoothFloorY + standingPelvisY - 0.08));
       }
     }
+    const pivotDrop = pivotActive ? piv.pelvisDrop * charScale : 0;
+    const stumbleDrop = stumbleActive ? stumbleFrame.pelvisDrop : 0;
+    const slideDrop = slopeSlideActive ? tractionFrame.pelvisDrop : 0;
+    const nextTargetPelvisYBeforePivot = nextTargetPelvisY - pivotDrop - stumbleDrop - slideDrop;
+    nextTargetPelvisY = nextTargetPelvisYBeforePivot;
     const prevPelvisYBeforeUpdate = this.prevTargetPelvisY;
     this.output.targetPelvisY = nextTargetPelvisY;
     this.output.targetPelvisVelY = THREE.MathUtils.clamp((nextTargetPelvisY - this.prevTargetPelvisY) / Math.max(1e-4, dt), -4.5, 4.5);
@@ -1687,7 +2418,18 @@ export class GaitController {
       this.smoothSlopeGrade > 0.05
         ? Math.min(0.22, this.smoothSlopeGrade * 0.28)
         : this.smoothSlopeGrade * 0.08;
-    const turnBank = THREE.MathUtils.clamp(turnRate * 0.012, -0.08, 0.08);
+    const turnBank = pivotActive
+      ? piv.chestBankLat * charScale
+      : THREE.MathUtils.clamp(turnRate * 0.024 * speedBankFactor, -0.21, 0.21);
+    const rawAccelExcess =
+      this.smoothFwdAccel > 1.8 && moveMag > 0.15
+        ? this.smoothFwdAccel - 1.8
+        : this.smoothFwdAccel < -1.8
+          ? this.smoothFwdAccel + 1.8
+          : 0;
+    const accelBrakeLean = grounded && !isCarrying && !pivotActive
+      ? THREE.MathUtils.clamp(rawAccelExcess * 0.012, -0.11, 0.11) * (1 - this.crawl.crawlBlend) * (1 - dynRun * 0.85)
+      : 0;
     const landingChestFwd =
       landingTier === 3
         ? 0.34 * landingCurve
@@ -1711,7 +2453,7 @@ export class GaitController {
     const dynAirScale = grounded ? 1.0 : 0.55;
     const baseRunLeanFwd = moveMag * (0.012 + this.runBlend * 0.105);
     const dynLeanAngle = moveMag * dynRun * dynLeanMaxRad * dynAirScale;
-    const crouchSpineAngle = spineCrouch * 1.28 + kneeCrouch * 0.12;
+    const crouchSpineAngle = spineCrouch * 0.36 + kneeCrouch * 0.06 + adaptiveDuck * 0.68;
     const useDynOnly = dynRun > 0.001 && crouchSpineAngle <= dynLeanAngle;
     const activeSpineAngle = Math.max(dynLeanAngle, crouchSpineAngle);
     const spineYBase =
@@ -1723,10 +2465,23 @@ export class GaitController {
         ? THREE.MathUtils.lerp(baseRunLeanFwd, Math.sin(activeSpineAngle) * this.anthropometry.spineLen, Math.max(dynRun, spineCrouch))
         : baseRunLeanFwd;
     const carryCounterLean = (0.032 + 0.095 * this.carryLoadRatio) * this.carryBlend * (1 - spineCrouch * 0.7);
-    const leanFwd = spineFwdBase + slopeLean + landingChestFwd - carryCounterLean;
+    const pivotBrakeLean = pivotActive ? piv.chestBrakeFwd * charScale : 0;
+    const leanFwd = spineFwdBase + slopeLean + landingChestFwd - carryCounterLean + accelBrakeLean + pivotBrakeLean;
 
-    const counterLeanX = isStumbling ? THREE.MathUtils.clamp(-pelvisVel.x * 0.045, -0.18, 0.18) : 0;
-    const counterLeanZ = isStumbling ? THREE.MathUtils.clamp(-pelvisVel.z * 0.045, -0.18, 0.18) : 0;
+    const counterLeanX = stumbleActive
+      ? stumbleFrame.chestLeanX
+      : slopeSlideActive
+        ? tractionFrame.chestLeanX
+        : isStumbling
+          ? THREE.MathUtils.clamp(-pelvisVel.x * 0.045, -0.18, 0.18)
+          : 0;
+    const counterLeanZ = stumbleActive
+      ? stumbleFrame.chestLeanZ
+      : slopeSlideActive
+        ? tractionFrame.chestLeanZ
+        : isStumbling
+          ? THREE.MathUtils.clamp(-pelvisVel.z * 0.045, -0.18, 0.18)
+          : 0;
 
     // Subtle chest lean away from a wall we are pushing off
     const wallPushMax = Math.max(this.wallProbe.left.pushStrength, this.wallProbe.right.pushStrength);
@@ -1743,42 +2498,99 @@ export class GaitController {
     const airSlipZ = slipDir ? slipDir.z * airLeanAmt : 0;
     const airBraceHunch = !grounded ? 0.12 * braceBlend * (0.35 + 0.65 * airFlailIntensity) : 0;
 
+    const pushMassFactor = THREE.MathUtils.clamp(this.pushPull.crateMassKg / 35, 0.7, 1.35);
+    const pushLeanFwd =
+      this.pushPull.mode === 'push'
+        ? 0.18 * pushMassFactor * charScale
+        : this.pushPull.mode === 'pull'
+          ? -0.14 * pushMassFactor * charScale
+          : 0;
+    const beamSwayLat =
+      (-this.beamProbe.centerOffset * 0.42 + Math.sin(timeSec * 4.2) * 0.018) * this.beamBlend;
+    const wallLeanShiftX =
+      this.wallLeanBlend > 0.02 && this.wallLeanProbe.found
+        ? -this.wallLeanProbe.wallNormal.x * 0.14 * charScale * this.wallLeanBlend
+        : 0;
+    const wallLeanShiftZ =
+      this.wallLeanBlend > 0.02 && this.wallLeanProbe.found
+        ? -this.wallLeanProbe.wallNormal.z * 0.14 * charScale * this.wallLeanBlend
+        : 0;
+
     this.output.chestOffset
       .set(
-        counterLeanX + wallBraceBackX + airSlipX,
-        spineYBase + breathe - landingChestDrop - (!grounded ? 0.04 * braceBlend : 0),
-        counterLeanZ + wallBraceBackZ + airSlipZ
+        counterLeanX + wallBraceBackX + airSlipX + wallLeanShiftX,
+        spineYBase + breathe - landingChestDrop - (!grounded ? 0.04 * braceBlend : 0) - (pivotActive ? piv.pelvisDrop * 0.28 : 0),
+        counterLeanZ + wallBraceBackZ + airSlipZ + wallLeanShiftZ
       )
-      .addScaledVector(fwd, leanFwd * (this.wallProbe.frontBlocked ? 0.25 : 1.0) + airBraceHunch)
-      .addScaledVector(right, this.weightShift + turnBank + teeterShift);
+      .addScaledVector(fwd, leanFwd * (this.wallProbe.frontBlocked ? 0.25 : 1.0) + airBraceHunch + pushLeanFwd)
+      .addScaledVector(right, this.weightShift + turnBank + teeterShift + beamSwayLat);
 
     // Shift torso toward the current supporting leg, without moving foot targets.
     let supportLean = 0;
-    if (params.dynamicWeightTransfer && grounded && !ragdollMode && landingTier === 0 && !isStumbling) {
+    if (params.dynamicWeightTransfer && grounded && !ragdollMode && landingTier === 0 && !isStumbling && !pivotActive) {
       const l = this.left.isSupported && !this.left.isSwing;
       const r = this.right.isSupported && !this.right.isSwing;
       if (l !== r) supportLean = (l ? -1 : 1) * 0.035 * this.strideWeight;
     }
     this.supportLean = dampValue(this.supportLean, supportLean, 10, dt);
-    if (params.dynamicWeightTransfer) this.output.chestOffset.addScaledVector(right, this.supportLean);
+    if (params.dynamicWeightTransfer && !pivotActive) this.output.chestOffset.addScaledVector(right, this.supportLean);
 
     const dynNeckAngle = moveMag * dynRun * (dynLeanMaxRad * (0.42 / 0.82)) * dynAirScale;
     const neckY = THREE.MathUtils.lerp(this.anthropometry.neckLen, Math.cos(dynNeckAngle) * this.anthropometry.neckLen, dynRun);
     const neckFwd = THREE.MathUtils.lerp(0.015, Math.sin(dynNeckAngle) * this.anthropometry.neckLen, dynRun);
+    const headLookLat = pivotActive ? Math.sin(piv.headLookYaw) * 0.075 : 0;
     this.output.headOffset
-      .set(0, neckY - (landingTier === 3 ? 0.03 * landingCurve : 0) - (!grounded ? 0.025 * braceBlend : 0), 0)
+      .set(stumbleActive ? stumbleFrame.headLookX : 0, neckY - (landingTier === 3 ? 0.03 * landingCurve : 0) - (!grounded ? 0.025 * braceBlend : 0), stumbleActive ? stumbleFrame.headLookZ : 0)
       .addScaledVector(
         fwd,
         neckFwd - this.smoothSlopeGrade * 0.04 + (landingTier >= 2 ? 0.05 * landingCurve : 0) + (!grounded ? 0.05 * braceBlend : 0)
       )
-      .addScaledVector(right, turnBank * 0.55);
+      .addScaledVector(right, turnBank * 0.42 + headLookLat);
+    if (this.duckBlend > 0.05) {
+      this.output.headPitch = Math.max(this.output.headPitch, 0.28 * this.duckBlend);
+    }
 
-    // Bend the physical neck forward with the spine-first crouch while preserving neck length.
+    // Bend the physical neck lightly forward on C, and deeper during adaptive duck_under while preserving neck length.
     if (this.crouchPhase > 0.005) {
-      const neckAngle = spineCrouch * 1.05 + kneeCrouch * 0.23;
+      const neckAngle = spineCrouch * 0.20 + kneeCrouch * 0.04 + adaptiveDuck * 0.46;
       this.output.headOffset.set(0, Math.cos(neckAngle) * this.anthropometry.neckLen, 0)
         .addScaledVector(fwd, Math.sin(neckAngle) * this.anthropometry.neckLen);
     }
+
+    const reflexEligible =
+      grounded &&
+      !ragdollMode &&
+      !isCarrying &&
+      !narrow &&
+      this.crawl.crawlBlend < 0.15 &&
+      this.sit.phase === 'none' &&
+      !this.heavyLift.active &&
+      this.pushPull.mode === 'none' &&
+      getUpBlend > 0.9 &&
+      !pivotActive &&
+      landingTier === 0;
+    _chestEst.copy(pelvisPos).add(this.output.chestOffset);
+    const reflexFrame = this.limbReflexes.step(
+      dt,
+      reflexEligible,
+      isStumbling || stumbleActive,
+      world,
+      _chestEst,
+      pelvisVel,
+      fwd,
+      right,
+      stumbleActive ? this.stumbleRecovery.stumbleDir.x : 0,
+      stumbleActive ? this.stumbleRecovery.stumbleDir.z : 0,
+      charHScale
+    );
+    if (reflexEligible && reflexFrame.clutchActive) {
+      this.output.chestOffset.addScaledVector(fwd, 0.038 * reflexFrame.clutchWeight * charHScale);
+      this.output.chestOffset.y -= 0.025 * reflexFrame.clutchWeight * charHScale;
+      this.output.headOffset.y -= 0.020 * reflexFrame.clutchWeight * charHScale;
+      _chestEst.copy(pelvisPos).add(this.output.chestOffset);
+    }
+    this.output.braceArrestNormal = reflexFrame.arrestNormal;
+    this.output.braceArrestStrength = reflexEligible ? reflexFrame.arrestStrength : 0;
 
     // Arm counter-swing synced contralaterally to leg & shoulder twist (-cos peaks back on L when L leg lands forward)
     const armPhaseSin = -Math.cos(this.cycle * Math.PI * 2);
@@ -1884,8 +2696,167 @@ export class GaitController {
       solveDynSprintArm(rShoulder, 1, -armPhase, this.output.rElbowTarget, this.output.rHandTarget);
     }
 
-    // Keep arms tucked comfortably above ground when bending forward / crouching
-    const crouchArmW = this.crouchPhase * (1 - this.crawl.crawlBlend);
+    // GTA 4 Momentum Pivot: wide rotational counterbalance arm flare on skid, then pump into new direction
+    if (pivotActive) {
+      const flare = piv.skidAmount * 0.24;
+      const driveW = piv.driveAmount;
+      const turnSign = this.momentumPivot.state.turnSign;
+      const applyPivotArm = (
+        shoulder: THREE.Vector3,
+        side: -1 | 1,
+        outElbow: THREE.Vector3,
+        outHand: THREE.Vector3
+      ) => {
+        const armDirFwd = side === turnSign ? -0.10 + 0.24 * driveW : 0.16 - 0.14 * driveW;
+        const armDirLat = side * (0.18 + flare);
+        _wallElbowGoal
+          .copy(shoulder)
+          .addScaledVector(right, armDirLat * 0.65)
+          .addScaledVector(fwd, armDirFwd * 0.45);
+        _wallElbowGoal.y += -0.18 * armScale + flare * 0.35;
+
+        _wallHandGoal
+          .copy(_wallElbowGoal)
+          .addScaledVector(right, armDirLat * 0.55)
+          .addScaledVector(fwd, armDirFwd * 0.85 + 0.12 * driveW);
+        _wallHandGoal.y += -0.12 * armScale + flare * 0.45;
+
+        const w = THREE.MathUtils.clamp(piv.skidAmount * 0.9 + piv.driveAmount * 0.5, 0, 1);
+        outElbow.lerp(_wallElbowGoal, w);
+        outHand.lerp(_wallHandGoal, w);
+      };
+      applyPivotArm(lShoulder, -1, this.output.lElbowTarget, this.output.lHandTarget);
+      applyPivotArm(rShoulder, 1, this.output.rElbowTarget, this.output.rHandTarget);
+
+      // Skid-plant & drive-out leg IK override
+      this.applyPivotFootPose(
+        this.left,
+        lHip,
+        pelvisPos,
+        fwd,
+        right,
+        world,
+        dt
+      );
+      this.applyPivotFootPose(
+        this.right,
+        rHip,
+        pelvisPos,
+        fwd,
+        right,
+        world,
+        dt
+      );
+    }
+
+    // GTA 4 Euphoria Stumble: asymmetric arm windmill + capture-point catch stepping
+    if (stumbleActive) {
+      const sevW = THREE.MathUtils.clamp(0.45 + stumbleFrame.severity * 0.55, 0.35, 1.0);
+      const applyStumbleArm = (
+        shoulder: THREE.Vector3,
+        side: -1 | 1,
+        outElbow: THREE.Vector3,
+        outHand: THREE.Vector3
+      ) => {
+        const phase = stumbleFrame.windmillPhase + (side < 0 ? 0 : Math.PI * 0.92);
+        const sSin = Math.sin(phase);
+        const sCos = Math.cos(phase);
+        const spread = (0.24 + 0.16 * stumbleFrame.severity) * armScale;
+        _wallHandGoal
+          .copy(shoulder)
+          .addScaledVector(right, side * (spread + 0.08 * sCos * armScale))
+          .addScaledVector(fwd, (0.14 + 0.19 * sSin) * armScale);
+        _wallHandGoal.y += (-0.06 + 0.22 * sCos + 0.08 * stumbleFrame.severity) * armScale;
+
+        _armPole
+          .copy(right)
+          .multiplyScalar(side * 0.65)
+          .addScaledVector(fwd, -0.55)
+          .addScaledVector(_upVec, -0.35)
+          .normalize();
+        solveTwoBoneIK(
+          shoulder,
+          _wallHandGoal,
+          _armPole,
+          this.anthropometry.upperArmLen,
+          this.anthropometry.forearmLen,
+          _wallElbowGoal,
+          _clampedHand,
+          0.955,
+          ELBOW_LIMITS
+        );
+        outElbow.lerp(_wallElbowGoal, sevW);
+        outHand.lerp(_clampedHand, sevW);
+      };
+      applyStumbleArm(lShoulder, -1, this.output.lElbowTarget, this.output.lHandTarget);
+      applyStumbleArm(rShoulder, 1, this.output.rElbowTarget, this.output.rHandTarget);
+
+      this.applyStumbleFootPose(this.left, stumbleFrame.left, lHip, fwd, right, dt);
+      this.applyStumbleFootPose(this.right, stumbleFrame.right, rHip, fwd, right, dt);
+    }
+
+    // GTA 4 Steep Slope Slide: surfer-brace foot stance + counterbalance arms
+    if (slopeSlideActive && !stumbleActive && !pivotActive) {
+      this.surfaceTraction.applySlideArmPose(
+        lShoulder,
+        rShoulder,
+        fwd,
+        right,
+        this.anthropometry.upperArmLen,
+        this.anthropometry.forearmLen,
+        armScale,
+        timeSec,
+        this.output.lElbowTarget,
+        this.output.lHandTarget,
+        this.output.rElbowTarget,
+        this.output.rHandTarget
+      );
+
+      for (const side of [-1, 1] as const) {
+        const foot = side < 0 ? this.left : this.right;
+        const hip = side < 0 ? lHip : rHip;
+        this.slidePitchRef.pitch = foot.pitch;
+        this.slidePitchRef.roll = foot.roll;
+        this.slidePitchRef.yaw = foot.yaw;
+        this.slidePitchRef.supportGroundY = foot.supportGroundY;
+        this.surfaceTraction.applySlideFootPose(
+          side,
+          hip,
+          pelvisPos,
+          fwd,
+          right,
+          world,
+          legScale,
+          this.anthropometry.footSoleOffset,
+          this.anthropometry.thighLen,
+          this.anthropometry.shinLen,
+          this.smoothFloorY,
+          dt,
+          foot.targetPos,
+          foot.kneeTarget,
+          foot.plantedNormal,
+          foot.prevKneePos,
+          foot.footVel,
+          foot.kneeVel,
+          foot.prevTargetPos,
+          this.slidePitchRef
+        );
+        foot.pitch = this.slidePitchRef.pitch;
+        foot.roll = this.slidePitchRef.roll;
+        foot.yaw = this.slidePitchRef.yaw;
+        foot.yawInitialized = true;
+        foot.supportGroundY = this.slidePitchRef.supportGroundY;
+        foot.isSupported = true;
+        foot.isSwing = false;
+        foot.wasSwing = false;
+        foot.locked = false;
+        foot.plantedPos.copy(foot.targetPos);
+        foot.swingStartPos.copy(foot.targetPos);
+      }
+    }
+
+    // Keep arms natural on light C lean and tucked comfortably above ground when adaptively ducking
+    const crouchArmW = this.crouchPhase * (0.22 + 0.78 * adaptiveDuck) * (1 - this.crawl.crawlBlend);
     if (crouchArmW > 0.01 && grounded) {
       const tuckArm = (shoulder: THREE.Vector3, side: -1 | 1, armFwd: number, outElbow: THREE.Vector3, outHand: THREE.Vector3) => {
         _wallElbowGoal
@@ -2112,6 +3083,147 @@ export class GaitController {
       this.output.rHandContactActive = false;
     }
 
+    // Beam balance lateral arm spread
+    if (this.beamBlend > 0.03 && grounded && !isCarrying && !narrow && !this.crawl.isCrawling) {
+      for (const side of [-1, 1] as const) {
+        const shoulder = side < 0 ? lShoulder : rShoulder;
+        const outElbow = side < 0 ? this.output.lElbowTarget : this.output.rElbowTarget;
+        const outHand = side < 0 ? this.output.lHandTarget : this.output.rHandTarget;
+        const wave = Math.sin(timeSec * 4.1 + (side < 0 ? 0 : Math.PI * 0.85)) * 0.065 * armScale;
+        _trvHandGoal
+          .copy(shoulder)
+          .addScaledVector(right, side * 0.42 * armScale)
+          .addScaledVector(fwd, 0.05 * armScale);
+        _trvHandGoal.y = shoulder.y - 0.08 * armScale + wave;
+        _trvPole
+          .copy(fwd).multiplyScalar(-0.45)
+          .addScaledVector(right, side * 0.35)
+          .addScaledVector(_upVec, -0.75)
+          .normalize();
+        solveTwoBoneIK(shoulder, _trvHandGoal, _trvPole, this.anthropometry.upperArmLen, this.anthropometry.forearmLen, _trvElbowGoal, _clampedHand, 0.985, ELBOW_LIMITS);
+        outElbow.lerp(_trvElbowGoal, this.beamBlend);
+        outHand.lerp(_clampedHand, this.beamBlend);
+      }
+    }
+
+    // Idle wall lean arm bracing
+    if (this.wallLeanBlend > 0.03 && grounded && !isCarrying && !narrow && !this.crawl.isCrawling && this.wallLeanProbe.found) {
+      const leanSide: -1 | 1 = this.wallLeanProbe.side === 1 ? 1 : -1;
+      const shoulder = leanSide < 0 ? lShoulder : rShoulder;
+      const outElbow = leanSide < 0 ? this.output.lElbowTarget : this.output.rElbowTarget;
+      const outHand = leanSide < 0 ? this.output.lHandTarget : this.output.rHandTarget;
+      _trvHandGoal
+        .copy(this.wallLeanProbe.wallPoint)
+        .addScaledVector(this.wallLeanProbe.wallNormal, 0.05 * charHScale);
+      _trvHandGoal.y = shoulder.y - 0.14 * armScale;
+      _trvPole.copy(this.wallLeanProbe.wallNormal).addScaledVector(fwd, -0.55).addScaledVector(_upVec, -0.35).normalize();
+      solveTwoBoneIK(shoulder, _trvHandGoal, _trvPole, this.anthropometry.upperArmLen, this.anthropometry.forearmLen, _trvElbowGoal, _clampedHand, 0.99, ELBOW_LIMITS);
+      outElbow.lerp(_trvElbowGoal, this.wallLeanBlend);
+      outHand.lerp(_clampedHand, this.wallLeanBlend);
+      if (leanSide < 0) {
+        this.output.lHandPalmNormal.copy(this.wallLeanProbe.wallNormal);
+        this.output.lHandContactActive = this.wallLeanBlend > 0.45;
+      } else {
+        this.output.rHandPalmNormal.copy(this.wallLeanProbe.wallNormal);
+        this.output.rHandContactActive = this.wallLeanBlend > 0.45;
+      }
+    }
+
+    // GTA 4 Hybrid Active Ragdoll: defensive hit-site clutch & predictive stagger wall/crate reach-to-brace
+    if (reflexEligible && (reflexFrame.clutchActive || reflexFrame.lBraceActive || reflexFrame.rBraceActive)) {
+      this.lContactRef.active = this.output.lHandContactActive;
+      this.rContactRef.active = this.output.rHandContactActive;
+      this.limbReflexes.applyArmReflexIK(
+        lShoulder,
+        rShoulder,
+        _chestEst,
+        fwd,
+        right,
+        this.anthropometry.upperArmLen,
+        this.anthropometry.forearmLen,
+        armScale,
+        this.output.lElbowTarget,
+        this.output.lHandTarget,
+        this.output.rElbowTarget,
+        this.output.rHandTarget,
+        this.output.lHandPalmNormal,
+        this.output.rHandPalmNormal,
+        this.lContactRef,
+        this.rContactRef
+      );
+      this.output.lHandContactActive = this.lContactRef.active;
+      this.output.rHandContactActive = this.rContactRef.active;
+      if (reflexFrame.arrestStrength > 0.12 && this.output.wallPushStrength < reflexFrame.arrestStrength * 0.65) {
+        this.output.wallPushDir.copy(reflexFrame.arrestNormal);
+        this.output.wallPushStrength = reflexFrame.arrestStrength * 0.65;
+      }
+    }
+
+    // Wall slide palm bracing against vertical wall during descent
+    if (this.wallSlideActive && !grounded && !isCarrying) {
+      _trvRight.set(-this.wallSlideNormal.z, 0, this.wallSlideNormal.x).normalize();
+      for (const side of [-1, 1] as const) {
+        const shoulder = side < 0 ? lShoulder : rShoulder;
+        const outElbow = side < 0 ? this.output.lElbowTarget : this.output.rElbowTarget;
+        const outHand = side < 0 ? this.output.lHandTarget : this.output.rHandTarget;
+        _trvHandGoal
+          .set(this.wallSlidePoint.x, shoulder.y + 0.12 * armScale, this.wallSlidePoint.z)
+          .addScaledVector(this.wallSlideNormal, 0.05 * charHScale)
+          .addScaledVector(_trvRight, side * this.anthropometry.shoulderHalfWidth * 0.9);
+        _trvPole.copy(this.wallSlideNormal).addScaledVector(_trvRight, side * 0.45).addScaledVector(_upVec, -0.55).normalize();
+        solveTwoBoneIK(shoulder, _trvHandGoal, _trvPole, this.anthropometry.upperArmLen, this.anthropometry.forearmLen, _trvElbowGoal, _clampedHand, 0.99, ELBOW_LIMITS);
+        outElbow.copy(_trvElbowGoal);
+        outHand.copy(_clampedHand);
+      }
+      this.output.lHandPalmNormal.copy(this.wallSlideNormal);
+      this.output.rHandPalmNormal.copy(this.wallSlideNormal);
+      this.output.lHandContactActive = true;
+      this.output.rHandContactActive = true;
+    }
+
+    // Physical crate push / pull two-handed contact IK (clamped to anatomical shoulder span for tall shoulder cubes)
+    if (this.pushPull.mode !== 'none' && grounded && !isCarrying && !narrow && !this.crawl.isCrawling) {
+      const isPull = this.pushPull.mode === 'pull';
+      const isTallCube = this.pushPull.crateHalf >= 0.40;
+      const maxShoulderSpread = this.anthropometry.shoulderHalfWidth + 0.09 * charHScale;
+      const spread = isPull
+        ? (isTallCube ? Math.min(this.pushPull.crateHalf * 0.78, maxShoulderSpread) : Math.min(this.pushPull.crateHalf + 0.025 * charHScale, maxShoulderSpread))
+        : Math.min(this.pushPull.crateHalf * 0.72, maxShoulderSpread);
+      const crateBottom = this.pushPull.cratePos.y - this.pushPull.crateHalf;
+      const crateTop = this.pushPull.cratePos.y + this.pushPull.crateHalf;
+      const gripY = isPull && isTallCube
+        ? THREE.MathUtils.clamp(lShoulder.y + 0.04 * armScale, crateBottom + 0.20, crateTop - 0.06 * armScale)
+        : THREE.MathUtils.clamp(lShoulder.y - 0.10 * armScale, crateBottom + 0.16, crateTop - 0.12 * armScale);
+      const faceOutOffset = isPull && isTallCube
+        ? this.pushPull.crateHalf + 0.018 * charHScale
+        : this.pushPull.crateHalf + 0.025 * charHScale;
+      for (const side of [-1, 1] as const) {
+        const shoulder = side < 0 ? lShoulder : rShoulder;
+        const outElbow = side < 0 ? this.output.lElbowTarget : this.output.rElbowTarget;
+        const outHand = side < 0 ? this.output.lHandTarget : this.output.rHandTarget;
+        _trvHandGoal
+          .set(this.pushPull.cratePos.x, gripY, this.pushPull.cratePos.z)
+          .addScaledVector(this.pushPull.normal, faceOutOffset)
+          .addScaledVector(right, side * spread);
+        _trvPole.copy(fwd).multiplyScalar(-0.42).addScaledVector(right, side * 0.55).addScaledVector(_upVec, -0.55).normalize();
+        solveTwoBoneIK(shoulder, _trvHandGoal, _trvPole, this.anthropometry.upperArmLen, this.anthropometry.forearmLen, _trvElbowGoal, _clampedHand, 0.985, ELBOW_LIMITS);
+        outElbow.copy(_trvElbowGoal);
+        outHand.copy(_clampedHand);
+      }
+      if (isPull && isTallCube) {
+        this.output.lHandPalmNormal.set(this.pushPull.normal.x * 0.45, -0.88, this.pushPull.normal.z * 0.45).normalize();
+        this.output.rHandPalmNormal.copy(this.output.lHandPalmNormal);
+      } else if (isPull) {
+        this.output.lHandPalmNormal.copy(right);
+        this.output.rHandPalmNormal.copy(right).negate();
+      } else {
+        this.output.lHandPalmNormal.copy(this.pushPull.normal);
+        this.output.rHandPalmNormal.copy(this.pushPull.normal);
+      }
+      this.output.lHandContactActive = true;
+      this.output.rHandContactActive = true;
+    }
+
     if (narrow) {
       // Face one wall, slide hands over its surface; never apply the regular push-off.
       this.output.wallPushStrength = 0;
@@ -2287,7 +3399,7 @@ export class GaitController {
     } else if (getUpBlend < 0.95) {
       state = 'getup';
     } else if (!grounded) {
-      state = 'airborne';
+      state = this.wallSlideActive ? 'wall_slide' : 'airborne';
     } else if (narrow) {
       state = 'squeeze';
     } else if (
@@ -2300,13 +3412,62 @@ export class GaitController {
       (this.crawl.targetStance === 'kneel_crawl' && this.crawl.crawlBlend > 0.30)
     ) {
       state = 'crawl_knees';
+    } else if (this.pushPull.mode === 'push') {
+      state = 'push';
+    } else if (this.pushPull.mode === 'pull') {
+      state = 'pull';
+    } else if (this.duckBlend > 0.35 && this.crawl.crawlBlend < 0.30 && (horizSpeed > 0.16 || moveMag > 0.08)) {
+      state = 'duck_under';
     } else if (this.crouchPhase > 0.18 && this.crawl.crawlBlend < 0.30) {
       state = 'crouch';
+    } else if (this.beamBlend > 0.40) {
+      state = 'beam_balance';
+    } else if (this.wallLeanBlend > 0.45 && horizSpeed < 0.25 && moveMag <= 0.08) {
+      state = 'wall_lean';
+    } else if (pivotActive) {
+      state = 'pivot_turn';
+    } else if (stumbleActive) {
+      state = 'stumble';
+    } else if (slopeSlideActive) {
+      state = 'slope_slide';
+    } else if (
+      this.obstacles.action === 'step-over' ||
+      this.stepOverHold.active ||
+      (this.adaptiveProbe.found &&
+        this.adaptiveProbe.decision.action === 'step_over' &&
+        (this.left.isSwing || this.right.isSwing))
+    ) {
+      state = 'step_over';
+    } else if (
+      moveMag <= 0.08 &&
+      horizSpeed > 1.35 &&
+      !isCarrying &&
+      !terrain.isStairAscent &&
+      !terrain.isStairDescent &&
+      !terrain.isSlope &&
+      this.crouchPhase <= 0.05 &&
+      this.duckBlend <= 0.05
+    ) {
+      state = 'hard_stop';
+    } else if (
+      moveMag <= 0.08 &&
+      horizSpeed > 0.35 &&
+      !isCarrying &&
+      !terrain.isStairAscent &&
+      !terrain.isStairDescent &&
+      !terrain.isSlope &&
+      this.crouchPhase <= 0.05 &&
+      this.duckBlend <= 0.05
+    ) {
+      state = 'stop';
+    } else if (turnInPlace && !isStumbling) {
+      state = 'turn_in_place';
     } else if (horizSpeed > 0.32 || moveMag > 0.12) {
       if (terrain.isStairAscent) state = 'ascend';
       else if (terrain.isStairDescent) state = 'descend';
       else if (terrain.isSlope) state = 'slope';
       else if (this.runBlend > 0.45) state = 'run';
+      else if (this.startMoveTimer > 0 && !isCarrying) state = 'start_move';
       else state = 'walk';
     }
 
@@ -2329,6 +3490,149 @@ export class GaitController {
 
     this.output.locomotionState = state;
     return this.output;
+  }
+
+  private applyPivotFootPose(
+    foot: FootGaitState,
+    hipPos: THREE.Vector3,
+    pelvisPos: THREE.Vector3,
+    fwd: THREE.Vector3,
+    right: THREE.Vector3,
+    world: CollisionWorld,
+    dt: number
+  ): void {
+    const pivState = this.momentumPivot.state;
+    const piv = this.momentumPivot.frame;
+    const t = piv.t;
+    const legScale = (this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86;
+    const isPlantFoot = foot.side === pivState.plantSide;
+    const entry = pivState.entryDir;
+    const exit = pivState.exitDir;
+
+    let stepLift = 0;
+    if (isPlantFoot) {
+      // Outside braking foot reaches ahead along entryDir to skid-plant, then pushes behind during drive-out
+      const brakeExtent = THREE.MathUtils.lerp(0.32, 0.04, THREE.MathUtils.smoothstep(t, 0.38, 0.92)) * legScale;
+      const pushBehind = THREE.MathUtils.smoothstep(t, 0.56, 1.0) * 0.24 * legScale;
+      _sampleXZ
+        .copy(hipPos)
+        .addScaledVector(entry, brakeExtent)
+        .addScaledVector(exit, -pushBehind)
+        .addScaledVector(right, foot.side * 0.08 * piv.skidAmount);
+      stepLift = Math.sin(THREE.MathUtils.clamp(t / 0.16, 0, 1) * Math.PI) * 0.045 * legScale;
+      if (t > 0.68) {
+        stepLift = Math.sin(THREE.MathUtils.clamp((t - 0.68) / 0.32, 0, 1) * Math.PI) * 0.10 * legScale;
+      }
+      foot.pitch = 0.24 * piv.skidAmount - 0.28 * THREE.MathUtils.smoothstep(t, 0.58, 0.95);
+      foot.roll = -foot.side * 0.14 * piv.skidAmount;
+      foot.isSwing = t > 0.68;
+      foot.locked = !foot.isSwing;
+    } else {
+      // Inside drive foot tucks softly under pelvis on skid, then steps cleanly out along exitDir
+      const tuckOffset = (1 - THREE.MathUtils.smoothstep(t, 0.22, 0.55)) * 0.06 * legScale;
+      const driveStep = THREE.MathUtils.smoothstep(t, 0.26, 0.88) * 0.34 * legScale;
+      _sampleXZ
+        .copy(hipPos)
+        .addScaledVector(entry, -tuckOffset)
+        .addScaledVector(exit, driveStep)
+        .addScaledVector(right, foot.side * 0.04);
+      if (t >= 0.24 && t <= 0.88) {
+        const u = (t - 0.24) / 0.64;
+        stepLift = Math.sin(u * Math.PI) * 0.16 * legScale;
+      }
+      foot.pitch = -0.18 * Math.sin(THREE.MathUtils.clamp((t - 0.24) / 0.64, 0, 1) * Math.PI);
+      foot.roll = foot.side * 0.08 * piv.skidAmount;
+      foot.isSwing = t >= 0.24 && t <= 0.86;
+      foot.locked = !foot.isSwing;
+    }
+
+    _rayOrigin.set(_sampleXZ.x, Math.max(hipPos.y + 0.65, pelvisPos.y + 0.60), _sampleXZ.z);
+    const hit = world.raycast(_rayOrigin, _rayDown, 3.0, _footHit);
+    const groundY = hit ? hit.point.y : this.smoothFloorY;
+    foot.supportGroundY = hit ? hit.point.y : -10;
+    foot.isSupported = true;
+    if (hit) foot.plantedNormal.copy(_footHit.normal);
+
+    foot.targetPos.set(_sampleXZ.x, groundY + this.anthropometry.footSoleOffset + stepLift, _sampleXZ.z);
+    foot.plantedPos.set(_sampleXZ.x, groundY + this.anthropometry.footSoleOffset, _sampleXZ.z);
+    foot.swingStartPos.copy(foot.plantedPos);
+    foot.wasSwing = foot.isSwing;
+    foot.yaw = dampAngle(foot.yaw, Math.atan2(fwd.x, fwd.z), 14, dt);
+    foot.pivotPitch = 0;
+
+    _poleHint
+      .copy(fwd)
+      .addScaledVector(right, foot.side * 0.14)
+      .addScaledVector(_upVec, stepLift > 0.04 ? 0.22 : 0.05)
+      .normalize();
+    solveTwoBoneIK(
+      hipPos,
+      foot.targetPos,
+      _poleHint,
+      this.anthropometry.thighLen,
+      this.anthropometry.shinLen,
+      foot.kneeTarget,
+      foot.targetPos,
+      0.992,
+      KNEE_LIMITS,
+      foot.prevKneePos
+    );
+
+    const invDt = 1 / Math.max(1e-4, dt);
+    foot.footVel.copy(foot.targetPos).sub(foot.prevTargetPos).multiplyScalar(invDt);
+    foot.kneeVel.copy(foot.kneeTarget).sub(foot.prevKneePos).multiplyScalar(invDt);
+    if (foot.footVel.lengthSq() > 576) foot.footVel.setLength(24);
+    if (foot.kneeVel.lengthSq() > 576) foot.kneeVel.setLength(24);
+    foot.prevTargetPos.copy(foot.targetPos);
+    foot.prevKneePos.copy(foot.kneeTarget);
+  }
+
+  private applyStumbleFootPose(
+    foot: FootGaitState,
+    target: StumbleFootTarget,
+    hipPos: THREE.Vector3,
+    fwd: THREE.Vector3,
+    right: THREE.Vector3,
+    dt: number
+  ): void {
+    foot.supportGroundY = target.supported ? target.groundY : -10;
+    foot.isSupported = target.supported;
+    foot.targetPos.copy(target.pos);
+    foot.plantedPos.set(target.pos.x, target.groundY + this.anthropometry.footSoleOffset, target.pos.z);
+    foot.swingStartPos.copy(foot.plantedPos);
+    foot.isSwing = target.isSwing;
+    foot.wasSwing = target.isSwing;
+    foot.locked = !target.isSwing;
+    foot.pitch = dampValue(foot.pitch, target.pitch, 18, dt);
+    foot.roll = dampValue(foot.roll, target.roll, 18, dt);
+    foot.yaw = dampAngle(foot.yaw, Math.atan2(fwd.x, fwd.z), 14, dt);
+    foot.pivotPitch = 0;
+
+    _poleHint
+      .copy(fwd)
+      .addScaledVector(right, foot.side * 0.16)
+      .addScaledVector(_upVec, target.lift > 0.04 ? 0.24 : 0.06)
+      .normalize();
+    solveTwoBoneIK(
+      hipPos,
+      foot.targetPos,
+      _poleHint,
+      this.anthropometry.thighLen,
+      this.anthropometry.shinLen,
+      foot.kneeTarget,
+      foot.targetPos,
+      0.992,
+      KNEE_LIMITS,
+      foot.prevKneePos
+    );
+
+    const invDt = 1 / Math.max(1e-4, dt);
+    foot.footVel.copy(foot.targetPos).sub(foot.prevTargetPos).multiplyScalar(invDt);
+    foot.kneeVel.copy(foot.kneeTarget).sub(foot.prevKneePos).multiplyScalar(invDt);
+    if (foot.footVel.lengthSq() > 576) foot.footVel.setLength(24);
+    if (foot.kneeVel.lengthSq() > 576) foot.kneeVel.setLength(24);
+    foot.prevTargetPos.copy(foot.targetPos);
+    foot.prevKneePos.copy(foot.kneeTarget);
   }
 
   private applyWallBraceArmIK(
@@ -3072,24 +4376,33 @@ export class GaitController {
     if (!grounded) {
       foot.wasSwing = false;
       foot.locked = false;
-      const tuck = pelvisPos.y > terrain.centerY + 1.0 ? Math.min(0.24, Math.max(0, pelvisPos.y - terrain.centerY - 1.0) * 0.28) : 0;
-      const pedalWeight = airFlailIntensity * (1 - braceBlend * 0.85);
-      const pedalPhase = airTime * 9.0 + (foot.side === -1 ? 0 : Math.PI);
-      const fwdOffset = 0.06 + Math.sin(pedalPhase) * 0.22 * pedalWeight + 0.05 * braceBlend;
-      const latOffset = foot.side * (0.04 * pedalWeight + 0.03 * braceBlend);
-      const vertExtend = ((this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86) * THREE.MathUtils.lerp(
-        -0.80 + tuck + Math.cos(pedalPhase) * 0.16 * pedalWeight,
-        -0.82,
-        braceBlend
-      );
-      foot.targetPos
-        .copy(hipPos)
-        .addScaledVector(fwd, fwdOffset)
-        .addScaledVector(right, latOffset);
-      foot.targetPos.y = hipPos.y + vertExtend;
-      _rayOrigin.set(foot.targetPos.x, pelvisPos.y + 0.45, foot.targetPos.z);
-      const airUnderHit = world.raycast(_rayOrigin, _rayDown, 3.2, _edgeHit);
-      foot.supportGroundY = airUnderHit ? _edgeHit.point.y : terrain.centerY;
+      if (this.wallSlideActive) {
+        const legScale = (this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86;
+        foot.targetPos
+          .set(this.wallSlidePoint.x, hipPos.y - 0.64 * legScale + (foot.side === -1 ? 0.06 : -0.05), this.wallSlidePoint.z)
+          .addScaledVector(this.wallSlideNormal, 0.17 * legScale)
+          .addScaledVector(right, foot.side * this.anthropometry.hipHalfWidth);
+        foot.supportGroundY = terrain.centerY;
+      } else {
+        const tuck = pelvisPos.y > terrain.centerY + 1.0 ? Math.min(0.24, Math.max(0, pelvisPos.y - terrain.centerY - 1.0) * 0.28) : 0;
+        const pedalWeight = airFlailIntensity * (1 - braceBlend * 0.85);
+        const pedalPhase = airTime * 9.0 + (foot.side === -1 ? 0 : Math.PI);
+        const fwdOffset = 0.06 + Math.sin(pedalPhase) * 0.22 * pedalWeight + 0.05 * braceBlend;
+        const latOffset = foot.side * (0.04 * pedalWeight + 0.03 * braceBlend);
+        const vertExtend = ((this.anthropometry.thighLen + this.anthropometry.shinLen) / 0.86) * THREE.MathUtils.lerp(
+          -0.80 + tuck + Math.cos(pedalPhase) * 0.16 * pedalWeight,
+          -0.82,
+          braceBlend
+        );
+        foot.targetPos
+          .copy(hipPos)
+          .addScaledVector(fwd, fwdOffset)
+          .addScaledVector(right, latOffset);
+        foot.targetPos.y = hipPos.y + vertExtend;
+        _rayOrigin.set(foot.targetPos.x, pelvisPos.y + 0.45, foot.targetPos.z);
+        const airUnderHit = world.raycast(_rayOrigin, _rayDown, 3.2, _edgeHit);
+        foot.supportGroundY = airUnderHit ? _edgeHit.point.y : terrain.centerY;
+      }
     } else if (isSwing) {
       if (!foot.wasSwing) {
         foot.swingStartPos.copy(foot.plantedPos);
@@ -3107,12 +4420,24 @@ export class GaitController {
         .addScaledVector(_moveNorm, landDist)
         .addScaledVector(right, latFlare);
 
-      // For a low narrow obstacle, land past it instead of planting on its top.
-      if(this.obstacles.action==='step-over'){
-        const along=_relToPelvis.copy(this.obstacles.obstacleEnd).sub(hipPos).dot(_moveNorm);
-        if(along>0 && along<0.55*(this.anthropometry.footSoleOffset/0.08)){
-          const lateral=_relToPelvis.copy(this.obstacles.obstacleEnd).sub(_sampleXZ).dot(_moveNorm);
-          if(lateral>0)_sampleXZ.addScaledVector(_moveNorm,lateral);
+      const adaptiveAction = this.adaptiveProbe.found ? this.adaptiveProbe.decision.action : 'none';
+      const adaptiveStepOver = adaptiveAction === 'step_over' && this.adaptiveProbe.dist < 0.88 * (this.anthropometry.footSoleOffset / 0.08);
+      const adaptiveHighStep = (adaptiveAction === 'high_step' || adaptiveAction === 'weight_transfer_step_up') && this.adaptiveProbe.dist < 0.88 * (this.anthropometry.footSoleOffset / 0.08);
+      const steppingOver = this.obstacles.action === 'step-over' || this.stepOverHold.active || adaptiveStepOver;
+
+      // For a low narrow obstacle, project landing target clear past its far side so neither leading nor trailing foot lands on it.
+      if (steppingOver) {
+        const stepEnd = this.stepOverHold.active
+          ? this.stepOverHold.landingPoint
+          : adaptiveStepOver
+            ? this.adaptiveProbe.landingPoint
+            : this.obstacles.obstacleEnd;
+        const stepFront = this.stepOverHold.active ? this.stepOverHold.frontPoint : stepEnd;
+        const startRelFront = _relToPelvis.copy(foot.swingStartPos).sub(stepFront).dot(_moveNorm);
+        const alongEnd = _relToPelvis.copy(stepEnd).sub(hipPos).dot(_moveNorm);
+        if ((startRelFront < 0.04 || alongEnd > 0) && alongEnd > -0.20 && alongEnd < 0.72 * (this.anthropometry.footSoleOffset / 0.08)) {
+          const lateral = _relToPelvis.copy(stepEnd).sub(_sampleXZ).dot(_moveNorm);
+          if (lateral > 0) _sampleXZ.addScaledVector(_moveNorm, lateral);
         }
       }
       // Re-evaluate touchdown as the pelvis advances; a frozen goal can fall behind at running speed.
@@ -3140,7 +4465,6 @@ export class GaitController {
       }
 
       const deltaY = landY + this.anthropometry.footSoleOffset - foot.swingStartPos.y;
-      const steppingOver=this.obstacles.action==='step-over';
       const isClimbingStep = deltaY > 0.055;
       const isDescendingStep = deltaY < -0.055;
 
@@ -3152,7 +4476,11 @@ export class GaitController {
       const midEdgeY = hasEdgeHit ? _edgeHit.point.y + this.anthropometry.footSoleOffset : Math.max(foot.swingStartPos.y, landY + this.anthropometry.footSoleOffset);
 
       let horizT: number;
-      if (isClimbingStep && landNormalY > 0.96) {
+      if (steppingOver) {
+        horizT = swT < 0.34
+          ? 0.20 * (swT / 0.34)
+          : 0.20 + 0.80 * THREE.MathUtils.smoothstep(swT, 0.34, 1.0);
+      } else if (isClimbingStep && landNormalY > 0.96) {
         horizT = Math.pow(swT, 1.82); // Lift vertically BEFORE advancing over stair nosing
       } else if (isDescendingStep && landNormalY > 0.96) {
         horizT = Math.pow(swT, 0.74);
@@ -3193,10 +4521,19 @@ export class GaitController {
       const curUnderHit = world.raycast(_rayOrigin, _rayDown, 3.2, _edgeHit);
       let ty: number;
       if (steppingOver) {
-        const apex=Math.max(foot.swingStartPos.y,endY,terrain.centerY+this.obstacles.height+this.anthropometry.footSoleOffset+0.09);
-        ty=swT<0.4?THREE.MathUtils.lerp(foot.swingStartPos.y,apex,THREE.MathUtils.smoothstep(swT,0,0.4)):THREE.MathUtils.lerp(apex,endY,THREE.MathUtils.smoothstep(swT,0.4,1));
-      } else if (isClimbingStep || terrain.isStairAscent) {
-        const stairTargetY = terrain.aheadY + this.anthropometry.footSoleOffset;
+        const obsTop = this.stepOverHold.active
+          ? this.stepOverHold.topY
+          : adaptiveStepOver
+            ? this.adaptiveProbe.topY
+            : terrain.centerY + this.obstacles.height;
+        const apex = Math.max(foot.swingStartPos.y, endY, obsTop + this.anthropometry.footSoleOffset + 0.12);
+        ty = swT < 0.34
+          ? THREE.MathUtils.lerp(foot.swingStartPos.y, apex, THREE.MathUtils.smoothstep(swT, 0, 0.34))
+          : swT < 0.68
+            ? apex
+            : THREE.MathUtils.lerp(apex, endY, THREE.MathUtils.smoothstep(swT, 0.68, 1.0));
+      } else if (isClimbingStep || terrain.isStairAscent || adaptiveHighStep) {
+        const stairTargetY = (adaptiveHighStep ? this.adaptiveProbe.topY : terrain.aheadY) + this.anthropometry.footSoleOffset;
         const apexY = Math.max(foot.swingStartPos.y, endY, midEdgeY, stairTargetY) + Math.max(0.14, baseLift * 0.72);
         if (swT < 0.38) {
           const riseT = swT / 0.38;
@@ -3259,10 +4596,9 @@ export class GaitController {
         foot.locked = true;
       }
 
-      // Shift idle foot stance slightly forward under the leaning torso during spine-first crouch
+      // Shift idle foot stance slightly forward under the leaning torso during light crouch & adaptive duck
       const spineCrouchStance = THREE.MathUtils.smoothstep(this.crouchPhase, 0.0, 0.50);
-      const kneeCrouchStance = THREE.MathUtils.smoothstep(this.crouchPhase, 0.42, 1.0);
-      const crouchFootFwd = (0.07 * spineCrouchStance + 0.04 * kneeCrouchStance) * (1 - this.crawl.crawlBlend);
+      const crouchFootFwd = (0.025 * spineCrouchStance + 0.055 * this.adaptiveDuckBlend) * (1 - this.crawl.crawlBlend);
 
       if (params.ikFootLock && this.strideWeight > 0.12) {
         const dx = foot.plantedPos.x - hipPos.x;
@@ -3331,10 +4667,14 @@ export class GaitController {
       }
     }
 
-    // 3. Medial sagittal clamp so left & right legs never cross
+    // 3. Medial sagittal clamp (narrowed seamlessly on beams so feet track the centerline)
+    if (this.beamBlend > 0.15) {
+      foot.targetPos.addScaledVector(right, -this.beamProbe.centerOffset * 0.45 * this.beamBlend);
+    }
     _relToPelvis.copy(foot.targetPos).sub(pelvisPos);
     const lat = _relToPelvis.dot(right);
-    const minMedial = THREE.MathUtils.lerp(0.065, 0.042, dynRun) + 0.045 * this.carryLoadRatio * this.carryBlend;
+    const baseMedial = THREE.MathUtils.lerp(0.065, 0.042, dynRun) + 0.045 * this.carryLoadRatio * this.carryBlend;
+    const minMedial = THREE.MathUtils.lerp(baseMedial, 0.022, this.beamBlend);
     if (lat * foot.side < minMedial) {
       const push = minMedial * foot.side - lat;
       foot.targetPos.addScaledVector(right, push);
@@ -3345,7 +4685,7 @@ export class GaitController {
 
     // Obstacle-aware correction before IK: preserve accepted ground contacts;
     // don't convert side obstacles into steps just because a vertical ray hit them.
-    if(grounded && !this.narrowPassage.active && this.obstacles.action!=='step-over'){
+    if(grounded && !this.narrowPassage.active && this.obstacles.action!=='step-over' && !this.stepOverHold.active){
       const badSupport=foot.supportGroundY>-9&&!this.obstacles.acceptsSupport(foot.supportGroundY,foot.plantedNormal.y,terrain,this.anthropometry);
       const safe=foot.safePlantValid?foot.safePlant:foot.plantedPos;
       const corrected=this.obstacles.correctFoot(world,hipPos,foot.prevTargetPos,foot.targetPos,safe,fwd,right,foot.side,terrain,this.anthropometry,isSwing,foot.plantedNormal,badSupport);
@@ -3368,12 +4708,16 @@ export class GaitController {
       }
     }
 
-    // 4. Compute 2-Bone Analytical Knee IK (elevate pole on stairs/uphill climbs & high sprint knee drive)
+    // 4. Compute 2-Bone Analytical Knee IK (elevate pole on stairs/uphill climbs, step_over & sprint knee drive)
     const swTForKnee = isSwing ? THREE.MathUtils.clamp((p - stanceRatio) / Math.max(0.05, 1.0 - stanceRatio), 0, 1) : 0;
     const dynKneeDriveLift = isSwing
       ? dynRun * Math.sin(THREE.MathUtils.clamp((swTForKnee - 0.30) / 0.68, 0, 1) * Math.PI) * 0.36
       : 0;
-    const uphillPoleLift = (terrain.isStairAscent ? 0.18 : this.smoothSlopeGrade > 0.10 ? 0.08 : 0.0) + dynKneeDriveLift;
+    const stepOverKneeLift =
+      isSwing && (this.obstacles.action === 'step-over' || this.stepOverHold.active)
+        ? 0.28 * Math.sin(swTForKnee * Math.PI)
+        : 0;
+    const uphillPoleLift = (terrain.isStairAscent ? 0.18 : this.smoothSlopeGrade > 0.10 ? 0.08 : 0.0) + dynKneeDriveLift + stepOverKneeLift;
     _poleHint
       .copy(fwd)
       .addScaledVector(right, foot.side * 0.025)
@@ -3400,5 +4744,428 @@ export class GaitController {
 
     foot.prevTargetPos.copy(foot.targetPos);
     foot.prevKneePos.copy(foot.kneeTarget);
+  }
+
+  private syncTraversalArmVels(dt: number, fallbackVel: THREE.Vector3): void {
+    const invDt = 1 / Math.max(1e-4, dt);
+    const stepVel = (target: THREE.Vector3, prev: THREE.Vector3, out: THREE.Vector3 | undefined) => {
+      if (!out) return;
+      if (!this.armVelInitialized) {
+        out.copy(fallbackVel);
+      } else {
+        out.copy(target).sub(prev).multiplyScalar(invDt);
+        if (out.lengthSq() > 324) out.setLength(18);
+      }
+      prev.copy(target);
+    };
+    stepVel(this.output.lElbowTarget, this.prevLElbowTarget, this.output.lElbowVel);
+    stepVel(this.output.lHandTarget, this.prevLHandTarget, this.output.lHandVel);
+    stepVel(this.output.rElbowTarget, this.prevRElbowTarget, this.output.rElbowVel);
+    stepVel(this.output.rHandTarget, this.prevRHandTarget, this.output.rHandVel);
+    this.armVelInitialized = true;
+  }
+
+  private syncTraversalLegVels(dt: number): void {
+    const invDt = 1 / Math.max(1e-4, dt);
+    for (const foot of [this.left, this.right]) {
+      foot.isSwing = false;
+      foot.wasSwing = false;
+      foot.locked = true;
+      foot.plantedPos.copy(foot.targetPos);
+      foot.footVel.copy(foot.targetPos).sub(foot.prevTargetPos).multiplyScalar(invDt);
+      foot.kneeVel.copy(foot.kneeTarget).sub(foot.prevKneePos).multiplyScalar(invDt);
+      if (foot.footVel.lengthSq() > 324) foot.footVel.setLength(18);
+      if (foot.kneeVel.lengthSq() > 324) foot.kneeVel.setLength(18);
+      foot.prevTargetPos.copy(foot.targetPos);
+      foot.prevKneePos.copy(foot.kneeTarget);
+    }
+  }
+
+  private updateVaultFrame(
+    dt: number,
+    lHip: THREE.Vector3,
+    rHip: THREE.Vector3,
+    lShoulder: THREE.Vector3,
+    rShoulder: THREE.Vector3,
+    terrain: TerrainProbeResult
+  ): GaitFrameOutput {
+    const p = this.anthropometry;
+    const res = stepVaultPose(
+      this.vault,
+      dt,
+      p,
+      lShoulder,
+      rShoulder,
+      lHip,
+      rHip,
+      this.output.chestOffset,
+      this.output.headOffset,
+      this.output.lElbowTarget,
+      this.output.lHandTarget,
+      this.output.rElbowTarget,
+      this.output.rHandTarget,
+      this.left.targetPos,
+      this.left.kneeTarget,
+      this.right.targetPos,
+      this.right.kneeTarget
+    );
+
+    this.left.yaw = this.vault.targetYaw;
+    this.right.yaw = this.vault.targetYaw;
+    this.left.pitch = 0;
+    this.right.pitch = 0;
+    this.left.roll = 0;
+    this.right.roll = 0;
+    this.syncTraversalLegVels(dt);
+    this.syncTraversalArmVels(dt, this.vault.targetPelvisVel);
+
+    this.output.lHandPalmNormal.set(0, 1, 0);
+    this.output.rHandPalmNormal.set(0, 1, 0);
+    this.output.lHandContactActive = res.lHandContact;
+    this.output.rHandContactActive = res.rHandContact;
+
+    this.smoothFloorY = this.vault.targetPelvisPos.y - p.standingPelvisHeight;
+    this.output.locomotionState = 'vault';
+    this.output.terrain = terrain;
+    this.output.targetPelvisY = this.vault.targetPelvisPos.y;
+    this.output.targetPelvisVelY = this.vault.targetPelvisVel.y;
+    this.prevTargetPelvisY = this.vault.targetPelvisPos.y;
+    this.output.traversalOverrideActive = true;
+    this.output.traversalZeroGravity = true;
+    this.output.traversalFreeFeet = true;
+    this.output.traversalTargetPelvis!.copy(this.vault.targetPelvisPos);
+    this.output.traversalTargetVel!.copy(this.vault.targetPelvisVel);
+    this.output.climbYaw = this.vault.targetYaw;
+
+    if (res.completed) {
+      this.left.safePlantValid = false;
+      this.right.safePlantValid = false;
+    }
+    return this.output;
+  }
+
+  private updateRollFrame(
+    dt: number,
+    world: CollisionWorld,
+    lHip: THREE.Vector3,
+    rHip: THREE.Vector3,
+    lShoulder: THREE.Vector3,
+    rShoulder: THREE.Vector3,
+    terrain: TerrainProbeResult
+  ): GaitFrameOutput {
+    const p = this.anthropometry;
+    const res = stepRollPose(
+      this.roll,
+      dt,
+      world,
+      p,
+      lShoulder,
+      rShoulder,
+      lHip,
+      rHip,
+      this.output.chestOffset,
+      this.output.headOffset,
+      this.output.lElbowTarget,
+      this.output.lHandTarget,
+      this.output.rElbowTarget,
+      this.output.rHandTarget,
+      this.left.targetPos,
+      this.left.kneeTarget,
+      this.right.targetPos,
+      this.right.kneeTarget
+    );
+
+    this.left.yaw = this.roll.targetYaw;
+    this.right.yaw = this.roll.targetYaw;
+    this.left.pitch = 0;
+    this.right.pitch = 0;
+    this.left.roll = 0;
+    this.right.roll = 0;
+    this.syncTraversalLegVels(dt);
+    this.syncTraversalArmVels(dt, this.roll.targetPelvisVel);
+
+    this.output.lHandPalmNormal.set(0, 1, 0);
+    this.output.rHandPalmNormal.set(0, 1, 0);
+    this.output.lHandContactActive = res.lHandContact;
+    this.output.rHandContactActive = res.rHandContact;
+
+    this.smoothFloorY = this.roll.floorY;
+    this.output.locomotionState = 'roll';
+    this.output.terrain = terrain;
+    this.output.targetPelvisY = this.roll.targetPelvisPos.y;
+    this.output.targetPelvisVelY = this.roll.targetPelvisVel.y;
+    this.prevTargetPelvisY = this.roll.targetPelvisPos.y;
+    this.output.traversalOverrideActive = true;
+    this.output.traversalZeroGravity = true;
+    this.output.traversalFreeFeet = true;
+    this.output.traversalTargetPelvis!.copy(this.roll.targetPelvisPos);
+    this.output.traversalTargetVel!.copy(this.roll.targetPelvisVel);
+    this.output.climbYaw = this.roll.targetYaw;
+
+    if (res.completed) {
+      this.left.plantedPos.copy(this.roll.lFootSpot);
+      this.right.plantedPos.copy(this.roll.rFootSpot);
+      this.left.safePlantValid = false;
+      this.right.safePlantValid = false;
+    }
+    return this.output;
+  }
+
+  private updateLedgeHangFrame(
+    dt: number,
+    world: CollisionWorld,
+    pelvisPos: THREE.Vector3,
+    lHip: THREE.Vector3,
+    rHip: THREE.Vector3,
+    lShoulder: THREE.Vector3,
+    rShoulder: THREE.Vector3,
+    fwd: THREE.Vector3,
+    _right: THREE.Vector3,
+    vertIn: number,
+    latIn: number,
+    terrain: TerrainProbeResult
+  ): GaitFrameOutput | null {
+    const p = this.anthropometry;
+    const lh = this.ledgeHang;
+    const res = stepLedgeHang(
+      lh,
+      dt,
+      world,
+      p,
+      vertIn,
+      latIn,
+      lShoulder,
+      rShoulder,
+      lHip,
+      rHip,
+      this.output.chestOffset,
+      this.output.headOffset,
+      this.output.lElbowTarget,
+      this.output.lHandTarget,
+      this.output.rElbowTarget,
+      this.output.rHandTarget,
+      this.left.targetPos,
+      this.left.kneeTarget,
+      this.right.targetPos,
+      this.right.kneeTarget
+    );
+
+    if (res.requestMantle) {
+      this.ledgeProbe.found = true;
+      this.ledgeProbe.ledgeLip.copy(lh.lipPoint);
+      this.ledgeProbe.wallNormal.copy(lh.wallNormal);
+      this.ledgeProbe.topY = lh.topY;
+      this.ledgeProbe.heightDelta = Math.max(0.6, lh.topY - terrain.centerY);
+      this.ledgeProbe.dist = 0.25;
+      lh.active = false;
+      lh.phase = 'none';
+      lh.cooldown = 0.45;
+      this.startMantle(world, pelvisPos, this.left.targetPos, this.right.targetPos, this.ledgeProbe, lh.lHandPos, lh.rHandPos);
+      if (this.mantle.active) {
+        return this.updateMantleFrame(dt, pelvisPos, lHip, rHip, lShoulder, rShoulder, fwd, _right, terrain);
+      }
+      return null;
+    }
+
+    if (res.released) {
+      this.output.traversalOverrideActive = false;
+      this.output.traversalZeroGravity = false;
+      this.output.traversalFreeFeet = false;
+      return null;
+    }
+
+    this.left.yaw = lh.targetYaw;
+    this.right.yaw = lh.targetYaw;
+    this.left.pitch = -0.25;
+    this.right.pitch = -0.25;
+    this.syncTraversalLegVels(dt);
+    this.syncTraversalArmVels(dt, lh.targetPelvisVel);
+
+    this.output.lHandPalmNormal.set(0, 1, 0);
+    this.output.rHandPalmNormal.set(0, 1, 0);
+    this.output.lHandContactActive = lh.phase !== 'drop';
+    this.output.rHandContactActive = lh.phase !== 'drop';
+
+    this.smoothFloorY = lh.targetPelvisPos.y - p.standingPelvisHeight;
+    this.output.terrain = terrain;
+    this.output.targetPelvisY = lh.targetPelvisPos.y;
+    this.output.targetPelvisVelY = lh.targetPelvisVel.y;
+    this.prevTargetPelvisY = lh.targetPelvisPos.y;
+    this.output.traversalOverrideActive = true;
+    this.output.traversalZeroGravity = true;
+    this.output.traversalFreeFeet = true;
+    this.output.traversalTargetPelvis!.copy(lh.targetPelvisPos);
+    this.output.traversalTargetVel!.copy(lh.targetPelvisVel);
+    this.output.climbYaw = lh.targetYaw;
+
+    this.output.locomotionState =
+      lh.phase === 'catch'
+        ? 'ledge_catch'
+        : lh.phase === 'shimmy'
+          ? 'ledge_shimmy'
+          : lh.phase === 'drop'
+            ? 'ledge_drop'
+            : 'ledge_hang';
+    return this.output;
+  }
+
+  private updateSitFrame(
+    dt: number,
+    lHip: THREE.Vector3,
+    rHip: THREE.Vector3,
+    lShoulder: THREE.Vector3,
+    rShoulder: THREE.Vector3,
+    terrain: TerrainProbeResult
+  ): GaitFrameOutput | null {
+    const p = this.anthropometry;
+    const s = this.sit;
+    const prevPhase = s.phase;
+    const res = stepSitPose(
+      s,
+      dt,
+      p,
+      lShoulder,
+      rShoulder,
+      lHip,
+      rHip,
+      this.output.chestOffset,
+      this.output.headOffset,
+      this.output.lElbowTarget,
+      this.output.lHandTarget,
+      this.output.rElbowTarget,
+      this.output.rHandTarget,
+      this.left.targetPos,
+      this.left.kneeTarget,
+      this.right.targetPos,
+      this.right.kneeTarget
+    );
+
+    if (res.finishedStand) {
+      this.left.plantedPos.copy(s.lFootSpot);
+      this.right.plantedPos.copy(s.rFootSpot);
+      this.left.safePlantValid = false;
+      this.right.safePlantValid = false;
+      this.output.traversalOverrideActive = false;
+      this.output.traversalZeroGravity = false;
+      return null;
+    }
+
+    this.left.yaw = s.targetYaw;
+    this.right.yaw = s.targetYaw;
+    this.left.pitch = 0;
+    this.right.pitch = 0;
+    this.syncTraversalLegVels(dt);
+    this.syncTraversalArmVels(dt, s.targetPelvisVel);
+
+    this.smoothFloorY = s.floorY;
+    this.output.terrain = terrain;
+    this.output.targetPelvisY = s.targetPelvisPos.y;
+    this.output.targetPelvisVelY = s.targetPelvisVel.y;
+    this.prevTargetPelvisY = s.targetPelvisPos.y;
+    this.output.traversalOverrideActive = true;
+    this.output.traversalZeroGravity = true;
+    this.output.traversalFreeFeet = false;
+    this.output.traversalTargetPelvis!.copy(s.targetPelvisPos);
+    this.output.traversalTargetVel!.copy(s.targetPelvisVel);
+    this.output.climbYaw = s.targetYaw;
+    this.output.locomotionState = prevPhase === 'standing_up' ? 'stand_up' : 'sit';
+    return this.output;
+  }
+
+  private updateHeavyLiftFrame(
+    dt: number,
+    pelvisPos: THREE.Vector3,
+    lHip: THREE.Vector3,
+    rHip: THREE.Vector3,
+    lShoulder: THREE.Vector3,
+    rShoulder: THREE.Vector3,
+    fwd: THREE.Vector3,
+    right: THREE.Vector3,
+    terrain: TerrainProbeResult
+  ): GaitFrameOutput {
+    const p = this.anthropometry;
+    const hl = this.heavyLift;
+    const scale = p.footSoleOffset / 0.08;
+    const prevY = hl.targetPelvisPos.y;
+
+    hl.progress = Math.min(1, hl.progress + dt / hl.duration);
+    const t = hl.progress;
+    const squatDepth = Math.sin(Math.min(1, t * 1.15) * Math.PI) * 0.44 * scale;
+    const standPelvisY = terrain.centerY + p.standingPelvisHeight;
+    const targetPelvisY = standPelvisY - squatDepth;
+    const liftT = THREE.MathUtils.smoothstep(t, 0.36, 0.96);
+
+    hl.targetPelvisPos.set(pelvisPos.x, targetPelvisY, pelvisPos.z);
+    const velY = (targetPelvisY - prevY) / Math.max(1e-4, dt);
+
+    const lean = Math.sin(Math.min(1, t * 1.15) * Math.PI) * 0.72;
+    this.output.chestOffset
+      .set(0, Math.cos(lean) * p.spineLen, 0)
+      .addScaledVector(fwd, Math.sin(lean) * p.spineLen);
+    this.output.headOffset
+      .set(0, p.neckLen * 0.94, 0)
+      .addScaledVector(fwd, 0.06 * scale);
+
+    // Move dynamic crate grip point from ground squat up into carry cradle
+    const groundCrateY = hl.cratePos.y;
+    const cradleY = standPelvisY + 0.12 * scale;
+    const curCrateY = THREE.MathUtils.lerp(groundCrateY, cradleY, liftT);
+    const curCrateX = THREE.MathUtils.lerp(hl.cratePos.x, pelvisPos.x + fwd.x * (0.24 * scale + hl.crateHalf * 0.92), liftT);
+    const curCrateZ = THREE.MathUtils.lerp(hl.cratePos.z, pelvisPos.z + fwd.z * (0.24 * scale + hl.crateHalf * 0.92), liftT);
+    this.carryHoldPos.set(curCrateX, curCrateY, curCrateZ);
+
+    for (const side of [-1, 1] as const) {
+      const shoulder = side < 0 ? lShoulder : rShoulder;
+      const outElbow = side < 0 ? this.output.lElbowTarget : this.output.rElbowTarget;
+      const outHand = side < 0 ? this.output.lHandTarget : this.output.rHandTarget;
+      _trvHandGoal
+        .set(curCrateX, curCrateY - 0.03 * scale, curCrateZ)
+        .addScaledVector(right, side * (hl.crateHalf + 0.03 * scale));
+      _trvPole.copy(fwd).multiplyScalar(-0.35).addScaledVector(right, side * 0.65).addScaledVector(_upVec, -0.58).normalize();
+      solveTwoBoneIK(shoulder, _trvHandGoal, _trvPole, p.upperArmLen, p.forearmLen, _trvElbowGoal, _clampedHand, 0.988, ELBOW_LIMITS);
+      outElbow.copy(_trvElbowGoal);
+      outHand.copy(_clampedHand);
+    }
+
+    // Planted wide squat stance feet
+    for (const side of [-1, 1] as const) {
+      const foot = side < 0 ? this.left : this.right;
+      const hip = side < 0 ? lHip : rHip;
+      _trvHandGoal
+        .set(pelvisPos.x, terrain.centerY + p.footSoleOffset, pelvisPos.z)
+        .addScaledVector(right, side * (p.hipHalfWidth + 0.08 * scale))
+        .addScaledVector(fwd, side * 0.04 * scale);
+      _trvPole.copy(fwd).multiplyScalar(0.88).addScaledVector(right, side * 0.25).normalize();
+      solveTwoBoneIK(hip, _trvHandGoal, _trvPole, p.thighLen, p.shinLen, foot.kneeTarget, foot.targetPos, 0.992, KNEE_LIMITS);
+      foot.yaw = hl.targetYaw;
+      foot.pitch = 0;
+    }
+    this.syncTraversalLegVels(dt);
+    _trvOrigin.set(0, velY, 0);
+    this.syncTraversalArmVels(dt, _trvOrigin);
+
+    this.output.lHandPalmNormal.copy(right);
+    this.output.rHandPalmNormal.copy(right).negate();
+    this.output.lHandContactActive = true;
+    this.output.rHandContactActive = true;
+
+    this.smoothFloorY = terrain.centerY;
+    this.output.locomotionState = 'heavy_lift';
+    this.output.terrain = terrain;
+    this.output.targetPelvisY = targetPelvisY;
+    this.output.targetPelvisVelY = velY;
+    this.prevTargetPelvisY = targetPelvisY;
+    this.output.traversalOverrideActive = true;
+    this.output.traversalZeroGravity = false;
+    this.output.traversalFreeFeet = false;
+    this.output.traversalTargetPelvis!.copy(hl.targetPelvisPos);
+    this.output.traversalTargetVel!.set(0, velY, 0);
+    this.output.climbYaw = hl.targetYaw;
+
+    if (t >= 1) {
+      hl.active = false;
+      this.heavyLiftCompleted = true;
+    }
+    return this.output;
   }
 }

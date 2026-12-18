@@ -42,3 +42,28 @@ test('CollisionWorld resolveSphere pushes penetrating sphere out of OBB', () => 
   assert.ok(Math.abs(pos.y - 0.10) < 1e-4, `Expected resolved y=0.10, got ${pos.y}`);
   assert.ok(vel.y >= 0, 'Downward velocity should be bounced/zeroed after ground collision');
 });
+
+test('CollisionWorld updateOBBTransform, enabled toggle, and removeOBB update raycast hits', () => {
+  const world = new CollisionWorld();
+  const obb = world.addOBB(0, 0.25, 0, 0.5, 0.5, 0.5, 0, 0, 0, 'wood');
+  const down = new THREE.Vector3(0, -1, 0);
+
+  let hit = world.raycast(new THREE.Vector3(0, 2, 0), down, 5);
+  assert.ok(hit);
+  assert.ok(Math.abs(hit.point.y - 0.5) < 1e-4);
+
+  obb.enabled = false;
+  assert.equal(world.raycast(new THREE.Vector3(0, 2, 0), down, 5), null);
+
+  obb.enabled = true;
+  world.updateOBBTransform(obb, new THREE.Vector3(3, 1.25, 0), new THREE.Quaternion());
+  assert.equal(world.raycast(new THREE.Vector3(0, 2, 0), down, 5), null);
+
+  hit = world.raycast(new THREE.Vector3(3, 3, 0), down, 5);
+  assert.ok(hit);
+  assert.ok(Math.abs(hit.point.y - 1.5) < 1e-4);
+
+  world.removeOBB(obb);
+  assert.equal(world.raycast(new THREE.Vector3(3, 3, 0), down, 5), null);
+});
+
