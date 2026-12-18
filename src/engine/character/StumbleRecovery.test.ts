@@ -152,3 +152,29 @@ test('Coupled RagdollPhysics + GaitController enters stumble on lateral shove an
   assert.equal(ragdoll.ragdollMode, false, 'character should catch balance without collapsing');
   assert.ok(ragdoll.pelvis.pos.y > 0.78 && ragdoll.pelvis.pos.y < 1.05, `character should stay upright after recovery, got y=${ragdoll.pelvis.pos.y.toFixed(3)}`);
 });
+
+test('lateral catch steps keep both feet on their own side across repeated pushes', () => {
+  const world = new CollisionWorld();
+  world.addOBB(0, -0.5, 0, 40, 1, 40, 0, 0, 0, 'floor', 0.9);
+  for (const yaw of [0, 1.2, -2.5]) for (const sign of [-1, 1]) {
+    const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    const fwd = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+    const pelvis = new THREE.Vector3(0, 0.92, 0);
+    const vel = right.clone().multiplyScalar(2.8 * sign);
+    const l = right.clone().multiplyScalar(-0.14).setY(0.08);
+    const r = right.clone().multiplyScalar(0.14).setY(0.08);
+    const controller = new StumbleRecoveryController();
+    controller.trigger(vel.x, vel.z, 0.85, pelvis, l, r, world, 18, vel, right, 1);
+    let swings = 0;
+    for (let i = 0; i < 120; i++) {
+      const frame = controller.step(1/120, world, pelvis, vel, l, r, fwd, right, 18, true, 1);
+      if (!frame.active) break;
+      l.copy(frame.left.pos);
+      r.copy(frame.right.pos);
+      if (frame.left.isSwing) swings |= 1;
+      if (frame.right.isSwing) swings |= 2;
+      assert.ok(l.dot(right) < 0 && r.dot(right) > 0);
+    }
+    assert.equal(swings, 3);
+  }
+});

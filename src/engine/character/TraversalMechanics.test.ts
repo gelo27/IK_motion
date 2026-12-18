@@ -228,6 +228,7 @@ test('GaitController drives vault, ledge hang/shimmy/drop, sit/stand_up, push, p
   ragdoll.resetAt(-12, 0.02, 0, 0);
   gait.resetAt(ragdoll.lFoot.pos, ragdoll.rFoot.pos, ragdoll.lKnee.pos, ragdoll.rKnee.pos);
   anchors = ragdoll.updateAnchors(0, 0, 0);
+  gait.setCrouchActive(true);
   let sawDuck = false;
   for (let i = 0; i < 30; i++) {
     const out = gait.update(

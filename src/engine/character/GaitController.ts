@@ -1105,7 +1105,7 @@ export class GaitController {
         + Math.hypot(this.output.headOffset.x, this.output.headOffset.z);
       const bodyFrontDist = isCrawling
         ? Math.max(0.72 * scale, torsoHorizReach + 0.16 * scale)
-        : Math.max(0.20 * scale, torsoHorizReach + 0.08 * scale);
+        : Math.max(0.20 * scale, torsoHorizReach + 0.20 * scale);
       const bodyBackDist = isCrawling ? -0.58 * scale : -0.14 * scale;
       const bodySteps = isCrawling ? 4 : 3;
 
@@ -2356,13 +2356,13 @@ export class GaitController {
       this.anthropometry.standingPelvisHeight - walkBaseDrop - runBaseDrop - climbSoft - descendSoft;
 
     // Two-stage biomechanical crouch/lean:
-    // Open C toggle: light natural back bend (~24 deg) + soft athletic knee flex (~0.11m drop).
+    // Crouch hinges at the hips first, then lowers the pelvis as the knees flex.
     // Adaptive duck_under (when C active under low overhead beams): bends deeper proportionally to clearance.
     const charScale = (this.anthropometry.standingPelvisHeight + this.anthropometry.spineLen + this.anthropometry.neckLen + 0.218) / 1.85;
     const spineCrouch = THREE.MathUtils.smoothstep(this.crouchPhase, 0.0, 0.50);
     const kneeCrouch = THREE.MathUtils.smoothstep(this.crouchPhase, 0.42, 1.0);
     const adaptiveDuck = this.adaptiveDuckBlend;
-    const crouchPelvisDrop = (0.015 * spineCrouch + 0.095 * kneeCrouch + 0.26 * adaptiveDuck) * charScale;
+    const crouchPelvisDrop = (0.015 * spineCrouch + (0.335 * kneeCrouch + 0.045 * adaptiveDuck) * (1 - 0.4 * this.carryBlend)) * charScale;
 
     const effectiveLandingSquash = landingTier > 0 ? landingSquash * landingCurve : landingSquash;
     const carryPelvisDrop = (0.015 + 0.055 * this.carryLoadRatio) * charScale * this.carryBlend;
@@ -2453,7 +2453,7 @@ export class GaitController {
     const dynAirScale = grounded ? 1.0 : 0.55;
     const baseRunLeanFwd = moveMag * (0.012 + this.runBlend * 0.105);
     const dynLeanAngle = moveMag * dynRun * dynLeanMaxRad * dynAirScale;
-    const crouchSpineAngle = spineCrouch * 0.36 + kneeCrouch * 0.06 + adaptiveDuck * 0.68;
+    const crouchSpineAngle = (spineCrouch * 1.02 + kneeCrouch * 0.06 + adaptiveDuck * 0.07) * (1 - 0.5 * this.carryBlend);
     const useDynOnly = dynRun > 0.001 && crouchSpineAngle <= dynLeanAngle;
     const activeSpineAngle = Math.max(dynLeanAngle, crouchSpineAngle);
     const spineYBase =

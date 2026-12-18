@@ -218,6 +218,12 @@ export class StumbleRecoveryController {
     let targetX = capX + this.stumbleDir.x * overshoot + _stepRight.x * side * stanceHalfWidth;
     let targetZ = capZ + this.stumbleDir.z * overshoot + _stepRight.z * side * stanceHalfWidth;
 
+    // A sideways shove can otherwise carry the trailing foot across the pelvis.
+    const lateral = side * ((targetX - pelvisPos.x) * pelvisRight.x + (targetZ - pelvisPos.z) * pelvisRight.z);
+    const correction = side * Math.max(0, 0.12 * charScale - lateral);
+    targetX += correction * pelvisRight.x;
+    targetZ += correction * pelvisRight.z;
+
     // Clamp catch step within anatomical horizontal reach from pelvis
     const dx = targetX - pelvisPos.x;
     const dz = targetZ - pelvisPos.z;
