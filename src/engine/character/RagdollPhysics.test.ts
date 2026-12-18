@@ -12,6 +12,14 @@ function assertMantleLegPose(
 ): void {
   const anchors = body.updateAnchors(gait.pelvisTwist, gait.shoulderTwist, gait.pelvicList);
   const scale = body.anthropometry.footSoleOffset / 0.08;
+  if (gait.mantle.progress > 0.36) {
+    const nodes = [body.lKnee, body.lFoot, body.rKnee, body.rFoot];
+    for (let i = 0; i < nodes.length; i++) {
+      const travel = nodes[i].pos.distanceTo(body['stepOrigins'][i + 3]);
+      assert.ok(travel < 0.105 * scale,
+        `Mantle joint jumped ${travel.toFixed(3)} m in one substep at ${gait.mantle.progress.toFixed(3)}`);
+    }
+  }
   for (const [hip, knee, foot] of [
     [anchors.lHip, body.lKnee.pos, body.lFoot.pos],
     [anchors.rHip, body.rKnee.pos, body.rFoot.pos],

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CrawlLocomotion, classifyCeilingStance } from './CrawlLocomotion';
 import { NarrowPassage } from './NarrowPassage';
 import { ObstacleLocomotion } from './ObstacleLocomotion';
+import { LADDER_RUNG_LEG_PROFILE, LEDGE_LEG_PROFILE, RAISED_STEP_LEG_PROFILE, LegPoseSolver, type LegContactIntent, type LegMotorPose } from './LegPoseSolver';
 import { solveTwoBoneIK, KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
 import { dampValue, dampAngle } from '../math/spring';
 import type { CollisionWorld } from '../world/CollisionWorld';
@@ -163,7 +164,7 @@ export interface GaitFrameOutput {
   lHandContactActive: boolean;
   rHandContactActive: boolean;
   mantleActive: boolean;
-  mantleLegTransfer?: boolean;
+  legContactIntent?: Readonly<LegContactIntent>;
   mantleTargetPelvis: THREE.Vector3;
   mantleYaw: number;
   climbActive: boolean;
@@ -255,8 +256,6 @@ const _chestEst = new THREE.Vector3();
 const _wallHandGoal = new THREE.Vector3();
 const _wallElbowGoal = new THREE.Vector3();
 const _armPole = new THREE.Vector3();
-// Deep enough for a high step without folding the calf into the thigh.
-const MANTLE_KNEE_LIMITS = { min: 0.06, max: 2.35 };
 const _mantleFwd = new THREE.Vector3();
 const _mantleRight = new THREE.Vector3();
 const _clampedHand = new THREE.Vector3();
@@ -456,6 +455,20 @@ export class GaitController {
   public anthropometry = { ...DEFAULT_ANTHROPOMETRY };
   public left: FootGaitState = makeFootState(-1);
   public right: FootGaitState = makeFootState(1);
+  private readonly legPoseSolver = new LegPoseSolver();
+  private readonly leftLegMotor = this.legMotorPose(this.left);
+  private readonly rightLegMotor = this.legMotorPose(this.right);
+  private readonly ledgeLegContactIntent: LegContactIntent = { profile: LEDGE_LEG_PROFILE, supportFloor: 0 };
+  private readonly ladderRungLegIntent: LegContactIntent = { profile: LADDER_RUNG_LEG_PROFILE, supportFloor: 0, leftPlanted: false, rightPlanted: false };
+  private readonly raisedStepLegIntent: LegContactIntent = { profile: RAISED_STEP_LEG_PROFILE, supportFloor: 0, leftPlanted: false, rightPlanted: false };
+
+  private legMotorPose(foot: FootGaitState): LegMotorPose {
+    return {
+      knee: foot.kneeTarget, ankle: foot.targetPos,
+      previousKnee: foot.prevKneePos, previousAnkle: foot.prevTargetPos,
+      kneeVelocity: foot.kneeVel, ankleVelocity: foot.footVel,
+    };
+  }
 
   public cycle = 0;
   public strideWeight = 0;
@@ -693,6 +706,7 @@ export class GaitController {
     this.output.lHandContactActive = pose.lHandContactActive;
     this.output.rHandContactActive = pose.rHandContactActive;
     this.output.mantleActive = false;
+    this.output.legContactIntent = undefined;
     this.output.climbActive = false;
     this.output.ropeActive = true;
     this.output.ropeClimbActive = pose.isClimbing;
@@ -730,7 +744,8 @@ export class GaitController {
   }
 
   public applyLadderPose(pose: LadderFramePose, terrain: TerrainProbeResult, dt: number): GaitFrameOutput {
-    const invDt = 1 / Math.max(1e-4, dt);
+    const rungContactMode = this.ladder.phase === 'climbing' &&
+      (pose.locomotionState === 'ladder_climb' || pose.locomotionState === 'ladder_descend');
     this.pelvisTwist = pose.pelvisTwist;
     this.shoulderTwist = pose.shoulderTwist;
     this.pelvicList = pose.pelvicList;
@@ -756,6 +771,10 @@ export class GaitController {
     this.output.lHandContactActive = pose.lHandContactActive;
     this.output.rHandContactActive = pose.rHandContactActive;
     this.output.mantleActive = false;
+    this.ladderRungLegIntent.supportFloor = this.ladder.ladder?.bottomFloorY ?? terrain.centerY;
+    this.ladderRungLegIntent.leftPlanted = this.ladder.activeLimb !== 3;
+    this.ladderRungLegIntent.rightPlanted = this.ladder.activeLimb !== 1;
+    this.output.legContactIntent = rungContactMode ? this.ladderRungLegIntent : undefined;
     this.output.climbActive = false;
     this.output.ropeActive = false;
     this.output.ropeClimbActive = false;
@@ -780,15 +799,9 @@ export class GaitController {
       const targetRoll = (foot.side < 0 ? pose.lFootRoll : pose.rFootRoll) || pose.footRoll;
       foot.roll = dampValue(foot.roll, targetRoll, 14, dt);
       foot.pivotPitch = 0;
-      foot.targetPos.copy(target);
-      foot.kneeTarget.copy(knee);
+      this.legPoseSolver.acceptContactTargets(knee, target,
+        foot.side < 0 ? this.leftLegMotor : this.rightLegMotor, dt, 12);
       foot.plantedPos.copy(target);
-      foot.footVel.copy(foot.targetPos).sub(foot.prevTargetPos).multiplyScalar(invDt);
-      foot.kneeVel.copy(foot.kneeTarget).sub(foot.prevKneePos).multiplyScalar(invDt);
-      if (foot.footVel.lengthSq() > 144) foot.footVel.setLength(12);
-      if (foot.kneeVel.lengthSq() > 144) foot.kneeVel.setLength(12);
-      foot.prevTargetPos.copy(foot.targetPos);
-      foot.prevKneePos.copy(foot.kneeTarget);
     };
 
     updateLadderFoot(this.left, pose.lFootTarget, pose.lKneeTarget);
@@ -1419,7 +1432,7 @@ export class GaitController {
     actualRightFoot?: THREE.Vector3
   ): GaitFrameOutput {
     this.output.stepEvents.length = 0;
-    this.output.mantleLegTransfer = false;
+    this.output.legContactIntent = undefined;
     this.output.climbActive = false;
     this.output.ropeActive = false;
     this.output.ropeClimbActive = false;
@@ -3964,20 +3977,17 @@ export class GaitController {
       // Keep each foot in its own sagittal plane, below its actual hip.
       const sideOffset=_relToPelvis.copy(foot.targetPos).sub(hip).dot(_mantleRight);
       foot.targetPos.addScaledVector(_mantleRight,-sideOffset);
-      const maxFootY=hip.y-legReach*0.08;
-      if(foot.targetPos.y>maxFootY){
-        foot.targetPos.y=maxFootY;
-        // World collision solver handles the ledge face.
-      }
       foot.pitch=dampValue(foot.pitch,0,18,dt);
       foot.roll=dampValue(foot.roll,0,18,dt);
       foot.pivotPitch=0;
       foot.yaw=m.targetYaw;
       foot.yawInitialized=true;
       // No upward pole component: it makes deeply tucked knees flip into the torso.
-      _poleHint.copy(_mantleFwd).addScaledVector(_mantleRight,foot.side*0.30);
-      solveTwoBoneIK(hip,foot.targetPos,_poleHint,p.thighLen,p.shinLen,
-        foot.kneeTarget,foot.targetPos,0.997,MANTLE_KNEE_LIMITS,foot.prevKneePos);
+      const bendClear = THREE.MathUtils.smoothstep(hip.y - m.topY, 0.18*h, 0.45*h);
+      _poleHint.copy(_mantleFwd).multiplyScalar(0.42 + 0.58*bendClear)
+        .addScaledVector(_mantleRight, foot.side * (0.85 - 0.55*bendClear));
+      const motor = foot.side < 0 ? this.leftLegMotor : this.rightLegMotor;
+      this.legPoseSolver.solveMotorTarget(hip, foot.targetPos, _poleHint, motor, p, LEDGE_LEG_PROFILE, dt);
       // The planned landing is not a plant until the solved foot can reach
       // the top, rather than still being limited by the current hip height.
       const signedDepth=(foot.targetPos.x-m.ledgeLip.x)*_mantleFwd.x+(foot.targetPos.z-m.ledgeLip.z)*_mantleFwd.z;
@@ -3989,13 +3999,6 @@ export class GaitController {
         foot.plantedPos.copy(foot.targetPos);
         foot.plantedNormal.set(0,1,0);
       }
-      const invDt=1/Math.max(1e-4,dt);
-      foot.footVel.copy(foot.targetPos).sub(foot.prevTargetPos).multiplyScalar(invDt);
-      foot.kneeVel.copy(foot.kneeTarget).sub(foot.prevKneePos).multiplyScalar(invDt);
-      if(foot.footVel.lengthSq()>100)foot.footVel.setLength(10);
-      if(foot.kneeVel.lengthSq()>100)foot.kneeVel.setLength(10);
-      foot.prevTargetPos.copy(foot.targetPos);
-      foot.prevKneePos.copy(foot.kneeTarget);
     };
 
     updateMantleFoot(this.left, lHip, m.leadSide === -1);
@@ -4023,7 +4026,8 @@ export class GaitController {
     this.output.pelvicList = this.pelvicList;
     this.output.weightShift = this.weightShift;
     this.output.mantleActive = true;
-    this.output.mantleLegTransfer = t >= 0.35;
+    this.ledgeLegContactIntent.supportFloor = Math.min(terrain.centerY, terrain.aheadY) - 0.20 * h;
+    this.output.legContactIntent = t >= 0.35 ? this.ledgeLegContactIntent : undefined;
     this.output.mantleTargetPelvis.copy(m.targetPelvisPos);
     this.output.mantleYaw = m.targetYaw;
     return this.output;
@@ -4407,6 +4411,7 @@ export class GaitController {
     this.output.pelvicList = this.pelvicList;
     this.output.weightShift = this.weightShift;
     this.output.mantleActive = false;
+    this.output.legContactIntent = undefined;
     this.output.climbActive = true;
     this.output.climbTargetPelvis.copy(wc.targetPelvisPos);
     this.output.climbTargetVel.copy(wc.targetPelvisVel);
@@ -4506,12 +4511,8 @@ export class GaitController {
       foot.roll = dampValue(foot.roll, 0, 14, dt);
       foot.pivotPitch = 0;
       _poleHint.copy(fwd).addScaledVector(right, foot.side * 0.12).addScaledVector(_upVec, swings ? 0.20 : 0.06).normalize();
-      solveTwoBoneIK(hip, foot.targetPos, _poleHint, p.thighLen, p.shinLen,
-        foot.kneeTarget, foot.targetPos, 0.997, KNEE_LIMITS, foot.prevKneePos);
-      foot.footVel.copy(foot.targetPos).sub(foot.prevTargetPos).multiplyScalar(1 / dt).clampLength(0, 10);
-      foot.kneeVel.copy(foot.kneeTarget).sub(foot.prevKneePos).multiplyScalar(1 / dt).clampLength(0, 10);
-      foot.prevTargetPos.copy(foot.targetPos);
-      foot.prevKneePos.copy(foot.kneeTarget);
+      this.legPoseSolver.solveMotorTarget(hip, foot.targetPos, _poleHint,
+        foot.side < 0 ? this.leftLegMotor : this.rightLegMotor, p, RAISED_STEP_LEG_PROFILE, dt);
     };
     footPose(this.left, lHip, step.left, step.leftGoal);
     footPose(this.right, rHip, step.right, step.rightGoal);
@@ -4544,6 +4545,11 @@ export class GaitController {
         step.phase = 0;
       }
     }
+    this.raisedStepLegIntent.supportFloor = step.ground;
+    this.raisedStepLegIntent.leftPlanted = this.left.locked;
+    this.raisedStepLegIntent.rightPlanted = this.right.locked;
+    this.output.legContactIntent = this.raisedStepLegIntent;
+
   }
 
   private updateFoot(

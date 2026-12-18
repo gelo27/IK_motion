@@ -1,3 +1,4 @@
+import { LADDER_RUNG_LEG_PROFILE } from './LegPoseSolver';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
@@ -468,6 +469,9 @@ test('GaitController + RagdollPhysics integrate ladder climbing frame cleanly wi
     const out = gait.applyLadderPose(gait.ladder.pose, terrain, dt);
     assert.equal(out.ladderActive, true);
     assert.equal(out.locomotionState, 'ladder_climb');
+    assert.equal(out.legContactIntent?.profile, LADDER_RUNG_LEG_PROFILE);
+    assert.equal(out.legContactIntent.leftPlanted, gait.ladder.activeLimb !== 3);
+    assert.equal(out.legContactIntent.rightPlanted, gait.ladder.activeLimb !== 1);
 
     ragdoll.applyActiveLocomotionForces(
       dt,

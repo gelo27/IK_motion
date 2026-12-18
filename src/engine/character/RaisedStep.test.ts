@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { CollisionWorld } from '../world/CollisionWorld';
 import { GaitController } from './GaitController';
 import { RagdollPhysics } from './RagdollPhysics';
+import { RAISED_STEP_LEG_PROFILE } from './LegPoseSolver';
 import type { SimulationParams } from '../types';
 
 const params: SimulationParams = {
@@ -31,7 +32,12 @@ for (const height of [0.34, 0.55]) test(`raised obstacle ${height}m gets a clear
       a.fwd,a.right,direction,1,0,true,0,0,0,0,false,1,i*dt,0,0,0,0,undefined,0,undefined,undefined,undefined,
       body.lFoot.pos,body.rFoot.pos);
     const speed = Math.min(2.4, out.stepUpSpeedCap ?? (gait.obstacles.action === 'step-up' ? 1.8 : 2.4));
-    if (out.stepUpSpeedCap !== undefined) guarded++;
+    if (out.stepUpSpeedCap !== undefined) {
+      guarded++;
+      assert.equal(out.legContactIntent?.profile, RAISED_STEP_LEG_PROFILE);
+      assert.equal(out.legContactIntent.leftPlanted, gait.left.locked);
+      assert.equal(out.legContactIntent.rightPlanted, gait.right.locked);
+    }
     const feet = [[gait.left,body.lFoot], [gait.right,body.rFoot]] as const;
     if (firstLift < 0 && feet.some(([foot, node]) => foot.isSwing && node.pos.z < front + 0.04 && node.pos.y > height + 0.08)) firstLift = i;
     if (firstPlant < 0 && out.stepUpSpeedCap === 0 && feet.some(([foot]) => foot.isSwing)) {

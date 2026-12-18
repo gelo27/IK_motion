@@ -6,6 +6,7 @@ import { solveTwoBoneIK, KNEE_LIMITS, ELBOW_LIMITS } from '../math/ikSolver';
 import type { CollisionWorld } from '../world/CollisionWorld';
 import type { CarryLoadState } from '../types';
 import { DEFAULT_ANTHROPOMETRY } from './BiomechanicsConfig';
+import { LegPoseSolver, type LegContactIntent } from './LegPoseSolver';
 import type { GaitFrameOutput } from './GaitController';
 import type { LimbRegion, LimbToneState } from './LimbReflexes';
 
@@ -56,7 +57,6 @@ const _pivotQ = new THREE.Quaternion();
 const _footPivotQ = new THREE.Quaternion();
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _hitNormal = new THREE.Vector3();
-const _legAxis = new THREE.Vector3();
 const _armAxis = new THREE.Vector3();
 const _proj = new THREE.Vector3();
 const _bend = new THREE.Vector3();
@@ -112,9 +112,10 @@ export class RagdollPhysics {
   private crawlFactor = 0;
   private proneFactor = 0;
   private activeFootTraction = 1.0;
-  private mantleLegContacts = false;
-  private readonly mantleFootGoals = [new THREE.Vector3(), new THREE.Vector3()];
-  private mantleFloor = 0;
+  private readonly legPoseSolver = new LegPoseSolver();
+  private legContactIntent: Readonly<LegContactIntent> | null = null;
+  private readonly legAnkleGoals = [new THREE.Vector3(), new THREE.Vector3()];
+  private readonly legKneeGoals = [new THREE.Vector3(), new THREE.Vector3()];
   private readonly stepOrigins = this.allNodes.map(() => new THREE.Vector3());
   private readonly traversalHands = [new THREE.Vector3(),new THREE.Vector3()];
   private readonly traversalHandNormals = [new THREE.Vector3(),new THREE.Vector3()];
@@ -747,7 +748,7 @@ export class RagdollPhysics {
     this.proneFactor = 0;
     this.activeFootTraction = 1.0;
     this.traversalHandActive.fill(false);
-    this.mantleLegContacts = false;
+    this.legContactIntent = null;
     this.getUpBlend = 1.0;
     this.hitStun = 0;
     this.muscleTone = 1;
@@ -876,11 +877,12 @@ export class RagdollPhysics {
     this.proneFactor = gaitOut.proneBlend ?? 0;
     const traction = THREE.MathUtils.clamp(gaitOut.tractionFactor ?? 1.0, 0.15, 1.0);
     this.activeFootTraction = traction;
-    this.mantleLegContacts = gaitOut.mantleActive && !!gaitOut.mantleLegTransfer;
-    if (this.mantleLegContacts) {
-      this.mantleFootGoals[0].copy(lFootTarget);
-      this.mantleFootGoals[1].copy(rFootTarget);
-      this.mantleFloor = Math.min(gaitOut.terrain.centerY, gaitOut.terrain.aheadY) - 0.20 * this.anthropometry.footSoleOffset / 0.08;
+    this.legContactIntent = gaitOut.legContactIntent ?? null;
+    if (this.legContactIntent) {
+      this.legAnkleGoals[0].copy(lFootTarget);
+      this.legAnkleGoals[1].copy(rFootTarget);
+      this.legKneeGoals[0].copy(lKneeTarget);
+      this.legKneeGoals[1].copy(rKneeTarget);
     }
     const carrying = !!(carry?.active && !this.ragdollMode && !gaitOut.ropeActive && !gaitOut.climbActive && !gaitOut.mantleActive && !gaitOut.ladderActive && !gaitOut.traversalOverrideActive);
     const simMass = carrying ? carry!.massKg / 5 : 0;
@@ -1162,7 +1164,12 @@ export class RagdollPhysics {
       this.solveDistance(this.rElbow, this.rHand, this.anthropometry.forearmLen, 0.92);
 
       // Anatomical hinge / cone constraints (prevent backward knee bending & extreme spine inversion)
-      if ((this.climbMode || this.ladderMode) && !this.ragdollMode) {
+      if (this.legContactIntent && this.legContactIntent.profile.useMotorBendHint !== false && !this.ragdollMode) {
+        this.traversalPole.copy(this.legKneeGoals[0]).sub(anchors.lHip);
+        this.constrainKneeHinge(anchors.lHip, this.lKnee, this.lFoot, this.traversalPole);
+        this.traversalPole.copy(this.legKneeGoals[1]).sub(anchors.rHip);
+        this.constrainKneeHinge(anchors.rHip, this.rKnee, this.rFoot, this.traversalPole);
+      } else if ((this.climbMode || this.ladderMode) && !this.ragdollMode) {
         const fwdW = this.ladderMode ? 0.96 : 0.80;
         const outW = this.ladderMode ? 0.06 : 0.48;
         _v2.copy(anchors.fwd).multiplyScalar(fwdW).addScaledVector(anchors.right, -outW).normalize();
@@ -1242,20 +1249,21 @@ export class RagdollPhysics {
       }
 
       // Mid-shin capsule collision against stairs/edges so shins never slice through step nosings
-      if (this.mantleLegContacts && !this.ragdollMode) {
-        this.resolveMantleShin(this.lKnee, this.lFoot, world);
-        this.resolveMantleShin(this.rKnee, this.rFoot, world);
+      if (this.legContactIntent?.profile.extendedShinContact && !this.ragdollMode) {
+        const scale = this.anthropometry.footSoleOffset / 0.08;
+        this.legPoseSolver.resolveShinContacts(this.lKnee, this.lFoot, world, scale);
+        this.legPoseSolver.resolveShinContacts(this.rKnee, this.rFoot, world, scale);
       } else {
         this.resolveMidSegmentWorld(this.lKnee, this.lFoot, lShinR, world);
         this.resolveMidSegmentWorld(this.rKnee, this.rFoot, rShinR, world);
       }
-      if (!this.ragdollMode && this.mantleLegContacts) {
-        const scale=this.anthropometry.footSoleOffset/0.08;
+      if (!this.ragdollMode && this.legContactIntent?.profile.torsoClearance) {
+        const clearance = this.legContactIntent.profile.torsoClearance * this.anthropometry.footSoleOffset / 0.08;
         // Knee and foot contacts with the torso are solved again after world correction.
-        this.pushOutOfSegment(this.lKnee,this.pelvis.pos,this.chest.pos,0.155*scale);
-        this.pushOutOfSegment(this.rKnee,this.pelvis.pos,this.chest.pos,0.155*scale);
-        this.pushOutOfSegment(this.lFoot,this.pelvis.pos,this.chest.pos,0.155*scale);
-        this.pushOutOfSegment(this.rFoot,this.pelvis.pos,this.chest.pos,0.155*scale);
+        this.pushOutOfSegment(this.lKnee,this.pelvis.pos,this.chest.pos,clearance);
+        this.pushOutOfSegment(this.rKnee,this.pelvis.pos,this.chest.pos,clearance);
+        this.pushOutOfSegment(this.lFoot,this.pelvis.pos,this.chest.pos,clearance);
+        this.pushOutOfSegment(this.rFoot,this.pelvis.pos,this.chest.pos,clearance);
         world.resolveSphere(this.lKnee.pos,null,this.lKnee.r,0,0);
         world.resolveSphere(this.rKnee.pos,null,this.rKnee.r,0,0);
         world.resolveSphere(this.lFoot.pos,null,this.lFoot.r,0,0);
@@ -1357,12 +1365,15 @@ export class RagdollPhysics {
       if (rollHeadClearance > 0) world.resolveSphere(this.head.pos, this.head.vel, this.head.r + rollHeadClearance, 0, 1);
     }
 
-    if (!this.ragdollMode && this.mantleLegContacts) {
+    if (!this.ragdollMode && this.legContactIntent) {
       const anchors = this.updateAnchors(pelvisTwist, shoulderTwist, pelvicList);
-      this.correctRaisedMantleLeg(anchors.lHip, anchors, this.lKnee, this.lFoot, this.mantleFootGoals[0], -1, world);
-      this.correctRaisedMantleLeg(anchors.rHip, anchors, this.rKnee, this.rFoot, this.mantleFootGoals[1], 1, world);
+      this.traversalPole.copy(anchors.fwd).addScaledVector(anchors.right, -0.42);
+      this.legPoseSolver.finalize(anchors.lHip, this.lKnee, this.lFoot, this.stepOrigins[3], this.stepOrigins[4],
+        this.legAnkleGoals[0], this.traversalPole, this.anthropometry, this.legContactIntent, world, dt, this.legContactIntent.leftPlanted);
+      this.traversalPole.copy(anchors.fwd).addScaledVector(anchors.right, 0.42);
+      this.legPoseSolver.finalize(anchors.rHip, this.rKnee, this.rFoot, this.stepOrigins[5], this.stepOrigins[6],
+        this.legAnkleGoals[1], this.traversalPole, this.anthropometry, this.legContactIntent, world, dt, this.legContactIntent.rightPlanted);
     }
-
 
     // Inter-joint viscous damping in ragdollMode eliminates floppy rubber-string jitter
     if (this.ragdollMode && this.recoveryPhase === 0) {
@@ -1415,44 +1426,6 @@ export class RagdollPhysics {
     }
   }
 
-  // The ledge contact can eject a tucked ankle well above its hip. Blend back
-  // toward the reachable motor target, but only if the entire new leg is clear.
-  private correctRaisedMantleLeg(
-    hip: THREE.Vector3, anchors: RigAnchors, knee: PhysicsNode, foot: PhysicsNode,
-    goal: THREE.Vector3, side: -1 | 1, world: CollisionWorld,
-  ): void {
-    const p = this.anthropometry;
-    const scale = p.footSoleOffset / 0.08;
-    if (foot.pos.y <= hip.y + 0.05 * scale) return;
-    this.traversalPole.copy(anchors.fwd).addScaledVector(anchors.right, side * 0.42).normalize();
-    solveTwoBoneIK(hip, goal, this.traversalPole, p.thighLen, p.shinLen, this.traversalElbow, this.traversalPalm,
-      0.997, KNEE_LIMITS, knee.pos);
-    this.traversalElbow.lerp(knee.pos,0.35);
-    this.traversalPalm.lerp(foot.pos,0.35);
-    const ground = this.mantleFloor;
-    if (world.capsuleBlocked(this.traversalElbow, this.traversalPalm, 0.045 * scale, ground) ||
-        world.capsuleBlocked(hip, this.traversalElbow, 0.035 * scale, ground)) return;
-    knee.pos.copy(this.traversalElbow);
-    foot.pos.copy(this.traversalPalm);
-    if (foot.vel.y > 0) foot.vel.y *= 0.2;
-    if (knee.vel.y > 0) knee.vel.y *= 0.5;
-  }
-
-  /** A lip can cut an end of the shin while its middle and joints are clear. */
-  private resolveMantleShin(knee: PhysicsNode, foot: PhysicsNode, world: CollisionWorld): void {
-    const radius = 0.048 * this.anthropometry.footSoleOffset / 0.08;
-    for (let i = 1; i <= 3; i++) {
-      const t = i * 0.25, k = 1 - t;
-      _midA.copy(knee.pos).lerp(foot.pos, t);
-      _midB.copy(_midA);
-      if (!world.resolveSphere(_midA, null, radius, 0, 0)) continue;
-      _diff.subVectors(_midA, _midB).clampLength(0, radius);
-      const w = k * k * knee.invMass + t * t * foot.invMass;
-      knee.pos.addScaledVector(_diff, k * knee.invMass / w);
-      foot.pos.addScaledVector(_diff, t * foot.invMass / w);
-    }
-  }
-
   private resolveMidSegmentWorld(a: PhysicsNode, b: PhysicsNode, radius: number, world: CollisionWorld): void {
     _midA.copy(a.pos).add(b.pos).multiplyScalar(0.5);
     _midB.copy(_midA);
@@ -1474,27 +1447,9 @@ export class RagdollPhysics {
     foot: PhysicsNode,
     bodyFwd: THREE.Vector3
   ): void {
-    _legAxis.copy(foot.pos).sub(hipPos);
-    const lenSq = _legAxis.lengthSq();
-    if (lenSq < 1e-5) return;
-    _legAxis.divideScalar(Math.sqrt(lenSq));
-
-    _v1.copy(knee.pos).sub(hipPos);
-    const projLen = _v1.dot(_legAxis);
-    _proj.copy(hipPos).addScaledVector(_legAxis, projLen);
-    _bend.copy(knee.pos).sub(_proj);
-
-    // Project the bend into the sagittal plane perpendicular to the leg.
-    // Preserve bend magnitude instead of introducing arbitrary sideways motion.
-    _v2.copy(bodyFwd).addScaledVector(_legAxis, -bodyFwd.dot(_legAxis));
-    if (_v2.lengthSq() < 1e-6) return;
-    _v2.normalize();
-    const bendLength = _bend.length();
-    if (bendLength < 1e-5) return;
-    const alignment = _bend.dot(_v2) / bendLength;
-    if (this.ragdollMode && this.recoveryPhase === 0 && alignment > -0.20) return;
-    _v2.multiplyScalar(bendLength).add(_proj);
-    knee.pos.lerp(_v2, this.recoveryPhase > 0 ? 0.65 : this.ragdollMode ? 0.32 : 0.30);
+    const blend = this.recoveryPhase > 0 ? 0.65 : this.ragdollMode ? 0.32 : 0.30;
+    const leaveAligned = this.ragdollMode && this.recoveryPhase === 0 ? -0.20 : undefined;
+    this.legPoseSolver.alignKneeBend(hipPos, knee.pos, foot.pos, bodyFwd, blend, leaveAligned);
   }
 
   private constrainElbowHinge(
